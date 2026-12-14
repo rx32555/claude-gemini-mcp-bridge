@@ -4,13 +4,15 @@
 //   node setup.mjs             interactive (press Enter to accept each default)
 //   node setup.mjs --yes       accept every default without asking
 //
-// Options: --no-install (skip npm), --no-desktop (do not touch Claude Desktop's config), --no-claude-code (do not
-// register in the Claude Code CLI), --no-sample (no sample task), --no-test (skip the self-test).
+// Options: --no-install (skip npm), --no-tools (never install git, agy or claude, only detect them), --no-desktop (do
+// not touch Claude Desktop's config), --no-claude-code (do not register in the Claude Code CLI), --no-sample (no sample
+// task), --no-test (skip the self-test).
 //
-// What it does: checks Node and git, installs the pinned dependencies, finds agy and claude, asks a few options, writes
-// config/mcp-servers.json and .agents/mcp_config.json, optionally adds the servers to Claude Desktop (with a backup) and
-// to the Claude Code CLI, creates a sample task and runs a self-test. It never installs agy or claude for you and never
-// reads their credentials.
+// What it does: checks Node; installs what is missing, asking first (git with winget/Homebrew, the Antigravity CLI and,
+// optionally, the Claude Code CLI with their OFFICIAL installers); installs the pinned npm dependencies; checks that agy
+// is signed in (and offers `agy login`); asks a few options; writes config/mcp-servers.json and .agents/mcp_config.json;
+// optionally adds the servers to Claude Desktop (with a backup) and to the Claude Code CLI; creates a sample task and runs
+// a self-test. It never reads the credentials of agy or claude. Node itself is installed by setup.cmd / setup.sh.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -68,6 +70,28 @@ function version(exe) {
   return r.status === 0 ? (r.stdout || r.stderr).trim().split(/\r?\n/)[0] : null;
 }
 
+// Programs installed during this run are not on this process's PATH yet: add their usual folder.
+function addToPath(dir) {
+  if (dir && fs.existsSync(dir) && !process.env.PATH.split(path.delimiter).includes(dir)) process.env.PATH = dir + path.delimiter + process.env.PATH;
+}
+
+// Runs an official installer after asking. cmdWin / cmdUnix are fixed strings (no user input).
+async function installWith(what, cmdWin, cmdUnix, def) {
+  if (flags.has("--no-tools")) {
+    info(`Not installing ${what} (--no-tools).`);
+    return false;
+  }
+  const cmd = WIN ? cmdWin : cmdUnix;
+  if (!cmd) return false;
+  info(`It can be installed with: ${cmd}`);
+  if (!(await confirm(`Install ${what} now?`, def))) return false;
+  const r = WIN
+    ? run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd], { stdio: "inherit" })
+    : run("bash", ["-c", cmd], { stdio: "inherit" });
+  if (r.status !== 0) warn(`The installer of ${what} ended with an error (code ${r.status}).`);
+  return r.status === 0;
+}
+
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n", "utf8");
@@ -93,9 +117,21 @@ if (major < 20) {
   process.exit(1);
 }
 good(`Node ${process.versions.node} (${process.execPath})`);
-const gitVersion = version("git");
+let gitVersion = version("git");
+if (!gitVersion) {
+  warn("git not found: the bridge works without it, but it cannot measure which files Gemini changed.");
+  const brew = MAC && which("brew");
+  const installed = await installWith(
+    "git",
+    which("winget") ? "winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements" : null,
+    brew ? "brew install git" : MAC ? "xcode-select --install" : null,
+    true
+  );
+  if (installed) addToPath(WIN ? path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd") : "");
+  gitVersion = version("git");
+  if (!gitVersion) info("Install it from https://git-scm.com (or your package manager) and run setup again to enable that check.");
+}
 if (gitVersion) good(gitVersion);
-else warn("git not found: the bridge works, but it cannot measure which files Gemini changed. Install it from https://git-scm.com.");
 if (gitVersion && run("git", ["rev-parse", "--is-inside-work-tree"], { cwd: ROOT }).status !== 0)
   warn("This folder is not a git repository yet: run `git init` (or add it in GitHub Desktop) so file changes can be measured.");
 
@@ -123,25 +159,50 @@ else {
 
 // ------------------------------------------------------------------ 3. agy and claude
 title("Google Antigravity CLI (agy)");
-const agy = findExe("AGY_PATH", [WIN ? path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin", "agy.exe") : "", path.join(HOME, ".local", "bin", "agy")], "agy");
-const agyVersion = agy ? version(agy) : null;
+const agyDir = WIN ? path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin") : path.join(HOME, ".local", "bin");
+const findAgy = () => findExe("AGY_PATH", [path.join(agyDir, WIN ? "agy.exe" : "agy")], "agy");
+let agy = findAgy();
+let agyVersion = agy ? version(agy) : null;
+if (!agyVersion) {
+  bad("agy not found.");
+  info("Google's official installer (https://antigravity.google/docs/cli) puts it in " + agyDir + ".");
+  if (await installWith("the Antigravity CLI", "irm https://antigravity.google/cli/install.ps1 | iex", "curl -fsSL https://antigravity.google/cli/install.sh | bash", true)) {
+    addToPath(agyDir);
+    agy = findAgy();
+    agyVersion = agy ? version(agy) : null;
+  }
+}
 if (agyVersion) {
   good(`agy ${agyVersion} (${agy})`);
-  const u = run(agy, ["usage"], { timeout: 60000, shell: WIN && /\.(cmd|bat)$/i.test(agy) });
-  if (u.status === 0) good("agy answers `agy usage`: it looks signed in.");
-  else warn("`agy usage` failed: run `agy` once in a terminal and sign in with your Google account, then run setup again.");
+  const signedIn = () => run(agy, ["login", "--status"], { timeout: 60000 }).status === 0;
+  if (signedIn()) good("agy is signed in (`agy login --status`).");
+  else if (rl && (await confirm("agy is not signed in. Sign in now with your Google account (opens your browser)?", true))) {
+    run(agy, ["login"], { stdio: "inherit" });
+    if (signedIn()) good("agy is signed in.");
+    else warn("Still not signed in: run `agy login` in a terminal, then run setup again.");
+  } else warn("agy is not signed in: run `agy login` in a terminal (it opens your browser), then run setup again.");
 } else {
-  bad("agy not found.");
-  info("Install the official Google Antigravity CLI from https://antigravity.google, run `agy` once to sign in,");
+  info("Without agy the bridge cannot delegate. Install it (https://antigravity.google/docs/cli), run `agy login`,");
   info("and run this setup again (or set AGY_PATH). The rest of the setup can continue without it.");
   if (!(await confirm("Continue anyway?", true))) process.exit(1);
 }
 
 title("Claude Code CLI (claude) — optional, for the reverse direction (Antigravity → Claude)");
-const claude = findExe("CLAUDE_PATH", [path.join(HOME, ".local", "bin", WIN ? "claude.exe" : "claude")], "claude");
-const claudeVersion = claude ? version(claude) : null;
+const claudeDir = path.join(HOME, ".local", "bin");
+const findClaude = () => findExe("CLAUDE_PATH", [path.join(claudeDir, WIN ? "claude.exe" : "claude")], "claude");
+let claude = findClaude();
+let claudeVersion = claude ? version(claude) : null;
+if (!claudeVersion) {
+  info("Not found. Only needed if you want Antigravity to ask Claude (claude_ask / claude_review_task); it needs a paid");
+  info("Claude plan (Pro or higher) or a Console account. Official installer: https://code.claude.com/docs/en/setup");
+  if (await installWith("the Claude Code CLI", "irm https://claude.ai/install.ps1 | iex", "curl -fsSL https://claude.ai/install.sh | bash", false)) {
+    addToPath(claudeDir);
+    claude = findClaude();
+    claudeVersion = claude ? version(claude) : null;
+    if (claudeVersion) info("Run `claude` once in a terminal to sign in.");
+  }
+}
 if (claudeVersion) good(`claude ${claudeVersion} (${claude})`);
-else info("Not found. Only needed if you want Antigravity to ask Claude (claude_ask / claude_review_task). See https://claude.com/claude-code.");
 
 // ------------------------------------------------------------------ 4. Options
 title("Options (Enter = default)");

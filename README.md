@@ -25,20 +25,20 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
 
 ## Quick start
 
-1. Install **Node.js 20+**, **git**, and the official **Google Antigravity CLI** (`agy`) from
-   [antigravity.google](https://antigravity.google); run `agy` once to sign in.
-2. Get this repository and run the setup wizard from its folder:
+1. Get this repository (clone it, or *Code → Download ZIP* and unzip it) and run the setup wizard from its folder:
 
-   ```bash
-   node setup.mjs          # or double-click setup.cmd on Windows
-   ```
+   - **Windows**: double-click `setup.cmd` (or run it from a terminal).
+   - **macOS / Linux**: `bash setup.sh`
 
-   It installs the pinned dependencies, finds `agy` (and `claude`, optional), asks a few options (Enter accepts the
-   defaults), writes the config files, offers to add the servers to Claude Desktop (with a backup of its config),
-   creates a sample task and runs a self-test. `node setup.mjs --yes` accepts every default.
-3. Quit Claude Desktop completely (also from the tray) and open it again.
-4. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
+   It installs whatever is missing, **asking before each install** (see [Requirements](#requirements)), signs you in to
+   the Antigravity CLI (it opens your browser), asks a few options (Enter accepts the defaults), writes the config
+   files, offers to add the servers to Claude Desktop (with a backup of its config), creates a sample task and runs a
+   self-test.
+2. Quit Claude Desktop completely (also from the tray) and open it again.
+3. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
    To watch Gemini live, in a terminal: `node tools/watch.mjs`.
+
+You only need **Claude Desktop** (or another MCP client) installed and signed in beforehand.
 
 ## How it works
 
@@ -126,11 +126,23 @@ it, and list your own rules files and your repo's `.git/hooks` and `.git/config`
 
 ## Requirements
 
-- Windows, macOS or Linux with Node.js 20+ (built and used on Windows 10; the setup paths for macOS/Linux follow the
-  usual locations but were not tested there).
-- Google Antigravity CLI (`agy`), signed in with **your own** account. Tested with 1.5.30.
-- git, to measure which files Gemini changed.
-- Claude Code CLI (`claude`), only for the reverse direction (Antigravity → Claude).
+- **Claude Desktop** (or another MCP client), signed in. Install it yourself from [claude.ai/download](https://claude.ai/download).
+- Windows, macOS or Linux. Built and used on Windows 10; the macOS/Linux paths follow the usual locations but were not
+  tested there.
+
+The setup installs the rest when it is missing, **asking first** and always with the official installer:
+
+| Dependency | Why | How the setup installs it |
+|---|---|---|
+| Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`; `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
+| npm packages | MCP SDK, filesystem server, zod (versions pinned in `package-lock.json`) | `npm ci` |
+| git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager |
+| Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 |
+| Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
+
+Setup options: `--yes` (accept every default, for unattended runs; it does not sign you in), `--no-tools` (only detect
+git, agy and claude, never install them), `--no-install` (skip npm), `--no-desktop`, `--no-claude-code`, `--no-sample`,
+`--no-test`.
 
 ## Using `agy` correctly (Google's terms)
 

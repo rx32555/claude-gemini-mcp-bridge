@@ -1,4 +1,5 @@
-# Normalize line endings in the repository; Windows batch files keep CRLF.
+# Normalize line endings in the repository. Windows batch files are stored as-is with CRLF (cmd mishandles labels and
+# `call` in LF files), so clones and the ZIP download both get CRLF.
 * text=auto eol=lf
-*.cmd text eol=crlf
-*.bat text eol=crlf
+*.cmd -text
+*.bat -text
