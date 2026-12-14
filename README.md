@@ -134,9 +134,9 @@ The setup installs the rest when it is missing, **asking first** and always with
 
 | Dependency | Why | How the setup installs it |
 |---|---|---|
-| Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`; `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
+| Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`, or, without winget (e.g. Windows Sandbox), the LTS MSI straight from nodejs.org, SHA-256 verified (`tools/install-windows.ps1`); `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
 | npm packages | MCP SDK, filesystem server, zod (versions pinned in `package-lock.json`) | `npm ci` |
-| git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager |
+| git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`, or, without winget, the latest Git for Windows release from GitHub, SHA-256 verified; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager |
 | Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 |
 | Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
 

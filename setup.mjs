@@ -121,9 +121,11 @@ let gitVersion = version("git");
 if (!gitVersion) {
   warn("git not found: the bridge works without it, but it cannot measure which files Gemini changed.");
   const brew = MAC && which("brew");
+  // Without winget (e.g. Windows Sandbox), the official Git for Windows release, checksum verified.
+  const direct = `& '${path.join(ROOT, "tools", "install-windows.ps1").replace(/'/g, "''")}' -What git`;
   const installed = await installWith(
     "git",
-    which("winget") ? "winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements" : null,
+    which("winget") ? "winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements" : direct,
     brew ? "brew install git" : MAC ? "xcode-select --install" : null,
     true
   );
