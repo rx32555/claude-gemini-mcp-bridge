@@ -1,0 +1,66 @@
+# Technical notes and known quirks
+
+Things learned while building and using the bridge. Versions matter: these were observed with **agy 1.5.30** on
+**Windows 10**.
+
+## How the bridge calls `agy`
+
+- Delegated tasks: `agy -p "<prompt>" --output-format stream-json --print-timeout <N>m --mode <AGY_MODE>`, plus
+  `--dangerously-skip-permissions` if `AGY_SKIP_PERMISSIONS=1`, `--sandbox` if `AGY_SANDBOX=1` and `--model <AGY_MODEL>`
+  if set. No shell is involved (`spawn` with an argument list).
+- Questions (`gemini_ask`): `--mode plan` and `--output-format json`, 5-minute limit.
+- `stream-json` events are turned into the live file (`work/board/logs/T-NNNN.live.txt`) as they arrive; the full output
+  is saved as JSON in `work/board/logs/`.
+- The bridge never reads or touches agy's credentials: agy signs in on its own.
+
+## agy 1.5.30 quirks
+
+- `permissions.allow/deny` rules for `write_file` are **not applied in headless mode**.
+- `--disable-slash-commands` **overrides `--mode`**. The bridge does not use it; instead no prompt starts with `/`.
+- Without `--mode`, `-p` runs in `auto` and **denies every write**.
+- agy can always write to `%TEMP%`.
+- In `--mode plan` (questions) agy denies commands **and reading outside the working folder**, and a single denied
+  attempt leaves the reply **empty with `status: SUCCESS`**. What was denied comes in `denied_actions`; the detail only
+  with `stream-json`. The bridge detects the empty reply and says so.
+- Without `--dangerously-skip-permissions` there is nobody to approve a command in headless mode, so expect commands
+  that need approval to be denied: Gemini can still edit files (`accept-edits`), but may not be able to run tests. (Not
+  measured systematically; the author's setup runs with it on.) Turn it on only if you accept the risk (see the README).
+- The sandbox (`--sandbox`) is not available on Windows 10.
+
+## Claude side
+
+- `claude -p` launched by a tool inherits `~/.claude/settings.json`. If that file allows Write/Edit/Bash everywhere, those
+  rules win over the tool's `--allowedTools`. The bridge passes `--setting-sources project` so that the reverse reviewer
+  can only write to `board/reviews/`.
+- Claude Desktop starts the MCP servers when it opens and keeps them while it runs: **after changing
+  `tools/bridge.mjs`, quit Claude Desktop completely (also from the tray) and open it again**. Changes to
+  `config/projects.json` are read on each delegation and need no restart.
+
+## Windows shells
+
+- **PowerShell 5.1 strips the quotes** of a JSON passed as an argument to an external program: run
+  `tools/mcp-client.mjs` tests from Git Bash or cmd.
+- **Git Bash turns any argument starting with `/` into a path** (`/settings` became `C:/Program Files/Git/settings`):
+  set `MSYS_NO_PATHCONV=1`. A JSON with `\\` may also arrive broken; write the backslash as `\u005c`.
+- **Python writes cp1252 when its output goes to a pipe**: use `sys.stdout.reconfigure(encoding="utf-8")`
+  (`python -I` ignores `PYTHONIOENCODING`).
+- **PowerShell reads an external program's output as the OEM code page**: set `[Console]::OutputEncoding` to UTF-8 or
+  read from a file.
+- Terminal tabs of some apps do not accept non-ASCII characters in a command: if the bridge lives under a path with
+  accents, use a short path (`subst`, a junction) for `watch.mjs`.
+
+## Sync folders (Dropbox, OneDrive…)
+
+- `rename()` often fails when overwriting a destination in bursts, and "online-only" files lie to `is_file()` and
+  `realpath()`. Keep `node_modules` out of sync (`setup.mjs` offers to mark it ignored in Dropbox).
+
+## Files changed: how they are measured
+
+- Before launching agy the bridge takes `git status --porcelain -z --untracked-files=all` of the task folder plus a
+  SHA-256 per listed file; it compares again at the end. So a file that was already modified and that Gemini changed again
+  also counts. In project folders ignored files are not seen (they would include `node_modules`, `.venv`…). In `work/`
+  they are (`--ignored=traditional`), because `.gitignore` keeps your own tasks and workspace out of the repository;
+  only `work/board/logs/` is skipped, since the bridge writes there during the task.
+- git does not know who changed a file. The bridge attributes edits to Gemini from agy's own steps (its file-writing
+  tools and the commands it ran). A `do_not_touch` path changed with no trace of Gemini is reported separately (it is
+  usually the planner's parallel work).

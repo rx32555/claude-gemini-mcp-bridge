@@ -1,0 +1,30 @@
+{
+  "name": "claude-gemini-mcp-bridge",
+  "version": "1.0.0",
+  "description": "MCP bridge that lets Claude plan and review while Gemini (Google Antigravity CLI, agy) executes, coordinated through a shared Markdown board.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "setup": "node setup.mjs",
+    "test": "node tools/selftest.mjs",
+    "board": "node tools/board.mjs",
+    "watch": "node tools/watch.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "claude",
+    "gemini",
+    "antigravity",
+    "agy",
+    "multi-agent"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/server-filesystem": "2.4.3",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,154 @@
+# Claude ⇄ Gemini MCP bridge
+
+A small MCP bridge that lets **Claude** (Claude Desktop / Claude Code) plan and review work while **Gemini**, through the
+official **Google Antigravity CLI (`agy`)**, implements it. The two agents coordinate through a shared "board" of
+Markdown files: one file per task and per role, so they never write to the same file.
+
+```
+Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, official binary) ──► works in a folder
+   ▲                                                                                   │
+   └───────────── reads the result, reviews, asks for another round ◄──────────────────┘
+                         (all through work/board/: tasks, results, reviews)
+```
+
+## Quick start
+
+1. Install **Node.js 20+**, **git**, and the official **Google Antigravity CLI** (`agy`) from
+   [antigravity.google](https://antigravity.google); run `agy` once to sign in.
+2. Get this repository and run the setup wizard from its folder:
+
+   ```bash
+   node setup.mjs          # or double-click setup.cmd on Windows
+   ```
+
+   It installs the pinned dependencies, finds `agy` (and `claude`, optional), asks a few options (Enter accepts the
+   defaults), writes the config files, offers to add the servers to Claude Desktop (with a backup of its config),
+   creates a sample task and runs a self-test. `node setup.mjs --yes` accepts every default.
+3. Quit Claude Desktop completely (also from the tray) and open it again.
+4. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
+   To watch Gemini live, in a terminal: `node tools/watch.mjs`.
+
+## How it works
+
+1. Claude writes `work/board/tasks/T-NNNN.md`: goal, deliverables, acceptance criteria, checks to run, limits.
+2. Claude calls `gemini_delegate_task`. The bridge launches `agy -p` in the background and returns at once.
+3. Gemini does the work and writes `work/board/results/T-NNNN.md`.
+4. Claude reviews (re-running the key checks itself) and writes `work/board/reviews/T-NNNN.md`: approved, or changes for
+   a new round (max. 3). Each round's note and previous result are kept in `work/board/rounds/`.
+
+The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md); Claude's guide is
+[`CLAUDE.md`](CLAUDE.md).
+
+### MCP servers and tools
+
+| Server | Used by | Tool | What it does |
+|---|---|---|---|
+| `gemini` | Claude | `gemini_delegate_task` | Runs a task with `agy -p` in the background |
+| | | `gemini_status` | Running/finished, last steps, files changed, integrity check |
+| | | `gemini_ask` | Quick read-only question to Gemini (`agy` in `plan` mode) |
+| `claude` | Antigravity | `claude_ask` | Read-only question to `claude -p` |
+| | | `claude_review_task` | Claude reviews a task; it can only write to `board/reviews/` |
+| `board` | both | filesystem server | Read/write limited to `work/board/` and `work/projects/` |
+
+### Helper scripts (no tokens: they only read local files)
+
+| Script | What it does |
+|---|---|
+| `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
+| `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal. |
+| `tools/board.mjs` | Table with the status of every task. |
+| `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
+| `tools/selftest.mjs` | Self-test (`npm test`): syntax, servers start, validation. Never calls agy or claude. |
+
+### Safety features
+
+- **Loop guard**: an agent launched by the bridge cannot call the other agent again.
+- **Working folder**: Gemini runs in `work/` or, for a task with `project: <folder>`, in that sibling folder. The
+  bridge's own code and config stay outside that folder, and the integrity check below watches them.
+- **Integrity check**: SHA-256 of the bridge files (and of the target repo's `.git/hooks` and `.git/config`) before and
+  after each task; any change is flagged.
+- **Files changed**: `git status` before and after, plus the files Gemini edited with its own tools. Anything outside the
+  task's deliverables is flagged, and a task can list `do_not_touch:` paths.
+- **One task at a time per project**, full logs of every run (`work/board/logs/`, not versioned).
+- **Per-project environment** (`config/projects.json`, see `config/projects.example.json`): variables, PATH folders and
+  time limit passed to `agy` for a given project.
+
+## Configuration
+
+`setup.mjs` writes everything for you. For reference, the `gemini` server accepts these environment variables (all
+optional):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGY_PATH` | auto-detected | Path to `agy` |
+| `AGY_MODE` | `accept-edits` | `accept-edits`, `auto` or `plan` |
+| `AGY_MINUTES` | `20` | Time limit per task |
+| `AGY_MODEL` | agy's default | Model passed with `--model` |
+| `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
+| `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
+| `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
+| `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
+| `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
+| `BRIDGE_PROTECT` | — | Extra files/folders for the integrity check (separated by `;` on Windows, `:` elsewhere) |
+| `BRIDGE_MAX_DEPTH` | `1` | Loop guard depth |
+
+The `claude` server accepts `CLAUDE_PATH` and `CLAUDE_MINUTES` (default `10`).
+
+> ⚠ With `AGY_SKIP_PERMISSIONS=1` Gemini runs commands (tests, builds) without asking and, on Windows, without a
+> sandbox. Keeping it inside its folder is then a rule in the prompt, not a hard limit. Use it only on a machine and with
+> data you are willing to expose to that, and review the logs.
+
+Technical notes and known quirks of `agy`, Claude Code and Windows shells: [`docs/NOTES.md`](docs/NOTES.md).
+
+### Your own workspace (and keeping the tool updated)
+
+By default your tasks live in `work/` inside this repository (git-ignored). If you want to version them, write the
+protocol in your own language or add your own rules, point the bridge to a workspace folder in **your own repository**
+(`setup.mjs` asks for it, or set `BRIDGE_WORK_DIR`). The setup copies `PROTOCOL.md` and the templates there only if they
+are missing; from then on they are yours to edit (keep the header field names and the `## Deliverables` heading, which
+the bridge reads). This repository then stays an unmodified copy of the tool: update it with `git pull` and `npm ci`,
+and restart your MCP client.
+
+Keep the per-project environment next to it (`BRIDGE_PROJECTS_CONFIG`), outside the workspace, so Gemini cannot change
+it, and list your own rules files and your repo's `.git/hooks` and `.git/config` in `BRIDGE_PROTECT`.
+
+## Requirements
+
+- Windows, macOS or Linux with Node.js 20+ (built and used on Windows 10; the setup paths for macOS/Linux follow the
+  usual locations but were not tested there).
+- Google Antigravity CLI (`agy`), signed in with **your own** account. Tested with 1.5.30.
+- git, to measure which files Gemini changed.
+- Claude Code CLI (`claude`), only for the reverse direction (Antigravity → Claude).
+
+## Using `agy` correctly (Google's terms)
+
+Antigravity enforces its terms automatically, and an account can lose Antigravity access with a single appeal. This is
+how I read the current terms ([antigravity.google/terms](https://antigravity.google/terms), §6) and the
+[FAQ](https://antigravity.google/docs/faq), reviewed in December 2026:
+
+**Explicitly allowed:**
+- the unmodified `agy` binary
+- headless mode (`agy -p`), including calling it as a tool/subagent from another harness
+- configuring it via MCP servers, rules, skills, hooks
+
+**Not allowed:**
+- using Antigravity credentials/OAuth tokens inside other software
+- modifying the runtime or using `agy` as a raw model proxy for another agent loop
+- sharing one plan across multiple people
+
+**What this bridge does:** official binary, `agy -p`, only documented flags (no `--agent`, no ACP for now), never touches
+the stored tokens, one person per plan. Gemini runs its own agent loop on whole tasks; the bridge never sends raw
+completions through it.
+
+Even "supported" options have reportedly tripped automated enforcement (one user was suspended after using
+`agy acp --agent`), so I'd stick to the narrowest path the FAQ names explicitly.
+
+In short: unmodified `agy`, headless `agy -p` called as a subagent, only documented flags, never reuse its OAuth tokens,
+one person per plan. Enforcement is still automated.
+
+*Not legal advice, just my reading. Terms change: check the links above before relying on this.*
+
+## License and disclaimer
+
+[MIT](LICENSE). Independent project, not affiliated with or endorsed by Google or Anthropic. "Antigravity", "Gemini" and
+"Claude" are trademarks of their owners. Use at your own risk.

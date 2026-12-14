@@ -1,0 +1,16 @@
+{
+  "_help": "Copy to config/projects.json (setup.mjs creates an empty one). One entry per sibling project folder used in a task's `project:`. env = variables set for Gemini; path_prepend = folders put first in PATH (absolute or relative to the project folder); minutes = agy time limit for that project (integer 5-120; default AGY_MINUTES). Read on every delegation: no restart needed. Never put passwords or tokens here.",
+  "projects": {
+    "my-app": {
+      "env": {
+        "MY_APP_PYTHON": "C:\\Python313\\python.exe"
+      },
+      "path_prepend": [
+        "C:\\Python313",
+        "C:\\Python313\\Scripts",
+        "..\\shared-tools\\bin"
+      ],
+      "minutes": 35
+    }
+  }
+}

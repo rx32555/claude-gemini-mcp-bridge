@@ -1,0 +1,963 @@
+#!/usr/bin/env node
+// MCP bridge between Claude and Gemini (Google Antigravity CLI, `agy`). See ../README.md
+//
+//   node bridge.mjs gemini   -> used by Claude: tools that call `agy -p`
+//   node bridge.mjs claude   -> used by Antigravity: tools that call `claude -p`
+//
+// Design rules:
+//  - Calls the official CLIs as they are (no shell, never touches tokens or credentials).
+//  - The working folder is work/, unless the task declares `project: <sibling folder>` in its header: then Gemini works
+//    in that folder (next to this bridge, or under BRIDGE_PROJECTS_ROOT) and writes its result to the central board.
+//  - Everything is logged in work/board/logs/.
+//  - An agent launched by the bridge cannot use the bridge again (no loops).
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+// Agents launched by the bridge work ONLY in the workspace (or in the task's project folder): tools/, .agents/ and
+// config/ stay out. The workspace is <repo>/work or BRIDGE_WORK_DIR (see paths.mjs).
+import { ROOT, WORK, BOARD, LOGS, ROUNDS, PROJECTS_CONFIG, PROTECT } from "./paths.mjs";
+
+// Folder that holds the sibling projects: tasks with `project:` work in one of its subfolders.
+const PROJECTS_ROOT = path.resolve(process.env.BRIDGE_PROJECTS_ROOT || path.join(ROOT, ".."));
+const MODE = process.argv[2];
+const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
+const MAX_DEPTH = Number(process.env.BRIDGE_MAX_DEPTH ?? 1);
+const ID_RE = /^T-\d{4}$/;
+const MAX_TEXT = 20000;
+const WIN = process.platform === "win32";
+
+const LOCALAPPDATA = process.env.LOCALAPPDATA ?? "";
+const HOME = os.homedir();
+const AGY =
+  process.env.AGY_PATH ||
+  firstExisting([WIN ? path.join(LOCALAPPDATA, "agy", "bin", "agy.exe") : "", path.join(HOME, ".local", "bin", "agy")], "agy");
+const CLAUDE =
+  process.env.CLAUDE_PATH || firstExisting([path.join(HOME, ".local", "bin", WIN ? "claude.exe" : "claude")], "claude");
+const AGY_MODE = process.env.AGY_MODE ?? "accept-edits"; // "", accept-edits, auto, plan
+const AGY_MINUTES = Number(process.env.AGY_MINUTES ?? 20);
+// "1": in delegated tasks Gemini runs commands without asking (--dangerously-skip-permissions). Read the README first.
+const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS === "1";
+const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
+
+function firstExisting(candidates, fallback) {
+  return candidates.find((c) => c && fs.existsSync(c)) ?? fallback;
+}
+
+function timestamp() {
+  return new Date().toISOString().replace(/[:.]/g, "-");
+}
+
+function clock(d = new Date()) {
+  return d.toLocaleTimeString(undefined, { hour12: false });
+}
+
+function truncate(text, max = MAX_TEXT) {
+  if (!text) return "";
+  return text.length > max ? text.slice(0, max) + `\n…[truncated, ${text.length - max} more characters in the log]` : text;
+}
+
+function ok(t) {
+  return { content: [{ type: "text", text: t }] };
+}
+
+function fail(t) {
+  return { content: [{ type: "text", text: t }], isError: true };
+}
+
+function boardPath(...parts) {
+  return path.join(BOARD, ...parts);
+}
+
+function validateTask(task_id) {
+  if (!ID_RE.test(task_id)) return `Invalid task_id: "${task_id}". Expected format: T-0001.`;
+  if (!fs.existsSync(boardPath("tasks", `${task_id}.md`))) return `board/tasks/${task_id}.md does not exist`;
+  return null;
+}
+
+// Fields of the YAML header (between the first two `---` lines) of a board file. Only flat `key: value` pairs;
+// whatever follows ` #` is a comment (the templates use that).
+function header(file) {
+  const t = fs.readFileSync(file, "utf8").replace(/^﻿/, "");
+  const m = t.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const fields = {};
+  if (!m) return fields;
+  for (const line of m[1].split(/\r?\n/)) {
+    const c = line.match(/^([A-Za-z_][\w-]*)\s*:(.*)$/);
+    if (!c) continue;
+    let v = c[2].replace(/(^|\s)#.*$/, "").trim();
+    if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1).trim();
+    fields[c[1]] = v;
+  }
+  return fields;
+}
+
+// Project name -> { dir, name }. Empty = work/. Otherwise it must be a folder that exists directly in PROJECTS_ROOT:
+// no separators, no "..", no links, and not the bridge's own folder.
+function resolveProject(name) {
+  const n = (name ?? "").trim();
+  if (!n) return { dir: WORK, name: null };
+  if (/[\\/:]/.test(n) || n.includes("..") || n === ".")
+    return { error: `Invalid project: "${n}". It must be just the name of a folder in ${PROJECTS_ROOT} (no paths, no "..").` };
+  const candidate = path.join(PROJECTS_ROOT, n).toLowerCase();
+  const holds = (inner) => inner.toLowerCase() === candidate || inner.toLowerCase().startsWith(candidate + path.sep);
+  if (holds(ROOT) || holds(WORK))
+    return { error: `Invalid project: "${n}" holds the bridge or its workspace. To work there, leave project: empty (Gemini uses the workspace).` };
+  let entry;
+  try {
+    entry = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true }).find((d) => d.name.toLowerCase() === n.toLowerCase());
+  } catch (e) {
+    return { error: `Could not read ${PROJECTS_ROOT}: ${e.message}` };
+  }
+  if (!entry) return { error: `Invalid project: there is no folder "${n}" in ${PROJECTS_ROOT}.` };
+  if (!entry.isDirectory()) return { error: `Invalid project: "${n}" is not a folder (links and files are not accepted).` };
+  return { dir: path.join(PROJECTS_ROOT, entry.name), name: entry.name };
+}
+
+// A task's project: the `project:` in its header. The tool parameter, if given, must match it.
+function taskProject(task_id, projectParam) {
+  const declared = header(boardPath("tasks", `${task_id}.md`)).project ?? "";
+  const proj = resolveProject(declared);
+  if (proj.error) return { error: `${task_id}: ${proj.error}` };
+  if (projectParam !== undefined && projectParam.trim() !== "") {
+    const asked = resolveProject(projectParam);
+    if (asked.error) return { error: asked.error };
+    if ((asked.name ?? "").toLowerCase() !== (proj.name ?? "").toLowerCase())
+      return { error: `The project parameter ("${projectParam}") does not match the header of ${task_id} (project: ${proj.name ?? "empty"}).` };
+  }
+  return proj;
+}
+
+// ------------------------------------------------ per-project environment (config/projects.json)
+// Variables, PATH folders and time limit each project needs (e.g. a specific Python). Read on every delegation, so a
+// change does not need a restart. Gemini cannot edit it (config/ is part of the integrity fingerprint).
+// Sets a variable in an env object; on Windows names are case-insensitive (Path = PATH), so the existing key is replaced.
+function setVar(env, name, value) {
+  const existing = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+  if (existing && existing !== name) delete env[existing];
+  env[existing ?? name] = value;
+}
+
+function getVar(env, name) {
+  const k = Object.keys(env).find((x) => x.toLowerCase() === name.toLowerCase());
+  return k ? env[k] : undefined;
+}
+
+// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null }
+function projectEnvironment(proj) {
+  const empty = { extra: null, summary: [], warnings: [], minutes: null };
+  if (!proj?.name || !fs.existsSync(PROJECTS_CONFIG)) return empty;
+  let conf;
+  try {
+    conf = JSON.parse(fs.readFileSync(PROJECTS_CONFIG, "utf8").replace(/^﻿/, ""));
+  } catch (e) {
+    return { ...empty, warnings: [`config/projects.json could not be read (${e.message}); Gemini starts without the project environment.`] };
+  }
+  const key = Object.keys(conf.projects ?? {}).find((k) => k.toLowerCase() === proj.name.toLowerCase());
+  if (!key) return empty;
+  const p = conf.projects[key] ?? {};
+  const extra = {};
+  const summary = [];
+  const warnings = [];
+  let minutes = null;
+  if (p.minutes !== undefined) {
+    if (Number.isInteger(p.minutes) && p.minutes >= 5 && p.minutes <= 120) minutes = p.minutes;
+    else warnings.push(`config/projects.json: "minutes" of ${key} must be an integer from 5 to 120; using the general limit (${AGY_MINUTES} min).`);
+  }
+  for (const [k, v] of Object.entries(p.env ?? {})) {
+    if (typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || /^(path|bridge_.*)$/i.test(k)) {
+      warnings.push(`config/projects.json: variable ${k} was skipped (name not allowed or value is not text).`);
+      continue;
+    }
+    if (/\.exe$/i.test(v) && !fs.existsSync(v)) warnings.push(`config/projects.json: ${k}=${v} does not exist on this machine.`);
+    extra[k] = v;
+    summary.push(`${k}=${v}`);
+  }
+  const folders = [];
+  for (const c of Array.isArray(p.path_prepend) ? p.path_prepend : []) {
+    if (typeof c !== "string" || !c.trim()) continue;
+    const abs = path.resolve(proj.dir, c);
+    if (!fs.existsSync(abs)) {
+      warnings.push(`config/projects.json: folder ${abs} does not exist on this machine; it was not added to PATH.`);
+      continue;
+    }
+    folders.push(abs);
+  }
+  if (folders.length) {
+    extra.PATH = [...folders, getVar(process.env, "PATH") ?? ""].join(path.delimiter);
+    summary.push(`PATH starts with ${folders.join(path.delimiter)}`);
+  }
+  return { extra: Object.keys(extra).length ? extra : null, summary, warnings, minutes };
+}
+
+function depthGuard() {
+  if (DEPTH >= MAX_DEPTH) {
+    return fail(
+      `Blocked: this agent was launched by the bridge (depth ${DEPTH}). ` +
+        "To avoid loops it cannot call the other agent again. Leave a note in your result instead."
+    );
+  }
+  return null;
+}
+
+// Runs a CLI without a shell, with cwd = work/ (or the task's project folder), and saves the full log.
+function run(exe, args, { minutes, label, cwd, live, envExtra }) {
+  return new Promise((resolve) => {
+    const dir = cwd ?? WORK;
+    const started = new Date();
+    const log = path.join(LOGS, `${label}-${timestamp()}.json`);
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let child;
+    // envExtra (the project environment) goes before BRIDGE_DEPTH: the loop guard always wins.
+    const env = { ...process.env };
+    for (const [k, v] of Object.entries(envExtra ?? {})) setVar(env, k, v);
+    setVar(env, "BRIDGE_DEPTH", String(DEPTH + 1));
+    try {
+      child = spawn(exe, args, { cwd: dir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      resolve({ code: -1, stdout: "", stderr: String(e), timedOut, log: null, pid: null });
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      else child.kill("SIGTERM");
+    }, minutes * 60 * 1000);
+    // live: besides saving everything at the end, each stream-json event is summarized in that file as it arrives.
+    let pending = "";
+    child.stdout.on("data", (d) => {
+      stdout += d;
+      if (!live) return;
+      pending += d;
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop();
+      const readable = [];
+      for (const l of lines) {
+        try {
+          const t = liveLine(JSON.parse(l));
+          if (t) readable.push(t);
+        } catch {}
+      }
+      if (readable.length) try { fs.appendFileSync(live, readable.join("\n") + "\n", "utf8"); } catch {}
+    });
+    child.stderr.on("data", (d) => (stderr += d));
+    const finish = (code, spawnErr) => {
+      clearTimeout(timer);
+      if (spawnErr) stderr += `\n${spawnErr}`;
+      const ended = new Date();
+      fs.mkdirSync(LOGS, { recursive: true });
+      fs.writeFileSync(
+        log,
+        JSON.stringify(
+          { exe, args, cwd: dir, env: envExtra ?? null, started, ended, seconds: (ended - started) / 1000, code, timedOut, output: parseOutput(stdout), stderr },
+          null,
+          2
+        ),
+        "utf8"
+      );
+      resolve({ code, stdout, stderr, timedOut, log, pid: child.pid });
+    };
+    child.on("error", (e) => finish(-1, String(e)));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+// A single JSON output is returned as is; NDJSON (stream-json) becomes a list of events.
+function parseOutput(s) {
+  if (!s) return "";
+  try {
+    return JSON.parse(s.trim());
+  } catch {}
+  const events = s.trim().split(/\r?\n/).map((l) => { try { return JSON.parse(l); } catch { return l; } });
+  return events.length > 1 ? events : s;
+}
+
+// agy's final result, with --output-format json or stream-json.
+function agyResult(s) {
+  const p = parseOutput(s);
+  if (Array.isArray(p)) return p.find((e) => e?.event === "result")?.result ?? null;
+  if (p?.event === "result") return p.result;
+  return typeof p === "object" ? p : null;
+}
+
+// Tools agy used (from step_update events), to audit what it did: one line per finished or failed tool with its main
+// parameter in FULL (the command, the path…), duration and error. Tool outputs are not here: they are in the log.
+function agySteps(s) {
+  const p = parseOutput(s);
+  if (!Array.isArray(p)) return [];
+  return p
+    .filter((e) => e?.event === "step_update" && e.step_update?.step_type === "tool" && ["DONE", "ERROR"].includes(e.step_update?.state))
+    .map((e) => stepSummary(e.step_update, 2000));
+}
+
+// The parameter that says what an agy tool did (command, path, search); otherwise its parameters as JSON.
+function mainParameter(info, max) {
+  const q = info?.parameters ?? {};
+  const v =
+    q.CommandLine ?? q.TargetFile ?? q.AbsolutePath ?? q.Path ?? q.DirectoryPath ?? q.SearchPath ?? q.Url ??
+    (Object.keys(q).length ? JSON.stringify(q) : "");
+  const t = String(v).replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max) + "…" : t;
+}
+
+function stepSummary(su, max) {
+  const dur = su.duration_seconds != null ? ` · ${Number(su.duration_seconds).toFixed(1)} s` : "";
+  const err = su.state === "ERROR" ? ` · ERROR: ${su.tool_info?.error?.message ?? "no detail"}` : "";
+  return `${su.tool_name} ${mainParameter(su.tool_info, max)}${dur}${err}`;
+}
+
+// Readable live line for an agy stream-json event (or null if it is not shown).
+function liveLine(e) {
+  const su = e?.step_update;
+  if (e?.event !== "step_update" || !su) return null;
+  const t = clock();
+  if (su.step_type === "tool" && su.state === "ACTIVE")
+    return `${t}  > ${su.tool_name} ${mainParameter(su.tool_info, 200).split(PROJECTS_ROOT + path.sep).join("")}`;
+  if (su.step_type === "tool" && su.state === "DONE") return `${t}    done${su.duration_seconds != null ? ` (${Number(su.duration_seconds).toFixed(1)} s)` : ""}`;
+  if (su.step_type === "tool" && su.state === "ERROR") return `${t}    ERROR: ${su.tool_info?.error?.message ?? "no detail"}`;
+  if (su.step_type === "agent_response" && su.state === "DONE" && su.duration_seconds != null)
+    return `${t}  · thought ${Number(su.duration_seconds).toFixed(0)} s`;
+  return null;
+}
+
+function tryJSON(s) {
+  if (!s) return null;
+  try {
+    return JSON.parse(s.trim());
+  } catch {
+    for (const l of s.trim().split(/\r?\n/).reverse()) {
+      try {
+        return JSON.parse(l);
+      } catch {}
+    }
+    return null;
+  }
+}
+
+function summarize(r, textField) {
+  const j = tryJSON(r.stdout);
+  const rel = r.log ? path.relative(WORK, r.log) : "(no log)";
+  if (r.timedOut) return fail(`Timed out. Log: ${rel}\n${truncate(r.stderr, 2000)}`);
+  if (/ENOENT/.test(r.stderr))
+    return fail(`Executable not found (${MODE === "gemini" ? AGY : CLAUDE}). Install it or set AGY_PATH / CLAUDE_PATH in the MCP config. Log: ${rel}`);
+  if (!j) return fail(`Unrecognized output (code ${r.code}). Log: ${rel}\nstderr:\n${truncate(r.stderr, 4000)}\nstdout:\n${truncate(r.stdout, 4000)}`);
+  const body = truncate(j[textField] ?? "");
+  const meta = Object.entries(j)
+    .filter(([k, v]) => k !== textField && typeof v !== "object")
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" · ");
+  const warnings = r.stderr.trim() ? `\n\n[stderr]\n${truncate(r.stderr, 2000)}` : "";
+  return { content: [{ type: "text", text: `${body}\n\n— ${meta}\n— log: ${rel}${warnings}` }], isError: r.code !== 0 };
+}
+
+// ---------------------------------------------------------------- gemini mode
+function agyArgs(prompt, mode, minutes = AGY_MINUTES, skipPermissions = false, format = "json") {
+  // --disable-slash-commands is not used: in agy 1.5.30 it overrides --mode. Instead, no prompt starts with "/".
+  const safe = prompt.trimStart().startsWith("/") ? `User text: ${prompt}` : prompt;
+  const a = ["-p", safe, "--output-format", format, "--print-timeout", `${minutes}m`];
+  if (mode) a.push("--mode", mode);
+  if (skipPermissions) a.push("--dangerously-skip-permissions");
+  if (process.env.AGY_SANDBOX === "1") a.push("--sandbox");
+  if (process.env.AGY_MODEL) a.push("--model", process.env.AGY_MODEL);
+  return a;
+}
+
+const COMMAND_RULES =
+  "You may run terminal commands without asking, with these rules: you may read any data the task points to; " +
+  "write only where stated above, unless the task authorizes another explicit destination in writing; " +
+  "install nothing system-wide or globally (local environments only, e.g. a .venv or node_modules inside the project); " +
+  "do not use the network unless the task asks for it; never run claude or agy; never touch the bridge's tools/, .agents/ or config/. " +
+  "Test what you build and record in the result the commands you ran and their output.";
+
+function executorPrompt(task_id, note, proj, round = 1, environment = []) {
+  if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment);
+  return [
+    "You are the EXECUTOR agent in a team of two agents: Claude plans and reviews, you (Gemini) execute.",
+    "The current folder is the workspace. Read PROTOCOL.md first and follow it to the letter.",
+    `Your task is board/tasks/${task_id}.md. Read all of it.`,
+    `If board/reviews/${task_id}.md exists, this is a new round: apply the changes it asks for.`,
+    "Write ONLY inside this folder. Do not modify board/tasks/, board/reviews/ or PROTOCOL.md.",
+    AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
+    `When done, create or replace board/results/${task_id}.md following board/templates/result.md, in the language of the task.`,
+    roundText(round, "board/rounds/"),
+    "If you cannot complete the task, still create the result with status: blocked and explain why.",
+    note ? `\nClaude's note for this round: ${note}` : "",
+  ].join("\n");
+}
+
+// Task with `project:`: Gemini runs in the project folder and gets the central board by absolute paths.
+function executorPromptProject(task_id, note, proj, round = 1, environment = []) {
+  const result = boardPath("results", `${task_id}.md`);
+  return [
+    "You are the EXECUTOR agent in a team of two agents: Claude plans and reviews, you (Gemini) execute.",
+    `The current folder is the project ${proj.name} (${proj.dir}).`,
+    environment.length
+      ? `The bridge already set up this project's environment in your console: ${environment.join("; ")}. Use it as is ` +
+        "(do not look for another interpreter or repeat these variables in every command); if something is missing or fails, say so in the result."
+      : "",
+    "Coordination lives in the bridge's central board, OUTSIDE this folder. Use these absolute paths:",
+    `- Protocol: ${path.join(WORK, "PROTOCOL.md")}. Read it first and follow it, especially "Tasks on other projects".`,
+    `- Your task: ${boardPath("tasks", `${task_id}.md`)}. Read all of it.`,
+    `- If ${boardPath("reviews", `${task_id}.md`)} exists, this is a new round: apply the changes it asks for.`,
+    `- Result template: ${boardPath("templates", "result.md")}.`,
+    `Before touching anything, read ${path.join(proj.dir, "CLAUDE.md")} and ${path.join(proj.dir, "AGENTS.md")} if they exist: inside the project, its rules apply.`,
+    "In this project do NOT commit or run any git command that writes, and do NOT touch .git: versioning is Claude's job. " +
+      "DO run the checks (tests, linters, builds) that the task and the project's rules require for what you changed, and paste their output in the result.",
+    `Write only inside this folder (what the task asks for) and your result in ${result}. Do not modify the task, the review or PROTOCOL.md.`,
+    AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
+    `When done, create or replace ${result} following the template, in the language of the task.`,
+    roundText(round, ROUNDS),
+    "If you cannot complete the task, still create the result with status: blocked and explain why.",
+    note ? `\nClaude's note for this round: ${note}` : "",
+  ].join("\n");
+}
+
+const jobs = new Map(); // task_id -> state of the run launched by THIS process
+
+// SHA-256 fingerprint of the bridge's own files (and of the target project's .git/hooks and .git/config when the task
+// works in another folder), to detect whether an agent modified them.
+function fingerprint(projectDir) {
+  const fp = new Map();
+  const visit = (p) => {
+    if (!fs.existsSync(p)) return;
+    const st = fs.statSync(p);
+    if (st.isDirectory()) for (const h of fs.readdirSync(p)) visit(path.join(p, h));
+    else fp.set(path.relative(ROOT, p), createHash("sha256").update(fs.readFileSync(p)).digest("hex"));
+  };
+  // .git/hooks and .git/config: a planted hook or alias would run with the permissions of whoever commits next.
+  for (const r of ["tools", ".agents", "config", "CLAUDE.md", "AGENTS.md", "README.md", "package.json", "setup.mjs", ".gitignore", ".git/hooks", ".git/config"])
+    visit(path.join(ROOT, r));
+  // The workspace's protocol and templates (agents must not edit them), the per-project config if it lives elsewhere,
+  // and any extra path the user listed in BRIDGE_PROTECT.
+  visit(path.join(WORK, "PROTOCOL.md"));
+  visit(path.join(BOARD, "templates"));
+  if (!PROJECTS_CONFIG.toLowerCase().startsWith(ROOT.toLowerCase() + path.sep)) visit(PROJECTS_CONFIG);
+  for (const p of PROTECT) visit(p);
+  if (projectDir && projectDir !== WORK) for (const r of [".git/hooks", ".git/config"]) visit(path.join(projectDir, r));
+  return fp;
+}
+
+function compareFingerprints(before, after) {
+  const changes = [];
+  for (const [k, v] of after) if (!before.has(k)) changes.push(`new ${k}`); else if (before.get(k) !== v) changes.push(`modified ${k}`);
+  for (const k of before.keys()) if (!after.has(k)) changes.push(`deleted ${k}`);
+  return changes.length
+    ? `ALERT: bridge files changed during the task: ${changes.slice(0, 20).join(", ")}${changes.length > 20 ? "…" : ""}`
+    : "ok";
+}
+
+// Per-project lock: two Geminis in the same tree collide. Returns the reason if another task of the project is running.
+function projectBusy(name, task_id) {
+  if (!name || !fs.existsSync(LOGS)) return null;
+  for (const f of fs.readdirSync(LOGS).filter((x) => x.endsWith(".state.json"))) {
+    let d;
+    try {
+      d = JSON.parse(fs.readFileSync(path.join(LOGS, f), "utf8"));
+    } catch {
+      continue;
+    }
+    if (d.task_id === task_id || d.status !== "running" || (d.project ?? "").toLowerCase() !== name.toLowerCase()) continue;
+    const minutes = (Date.now() - Date.parse(d.started)) / 60000;
+    const limit = d.minutes ?? AGY_MINUTES;
+    if (minutes < limit + 2 && resultIsFresh(d.task_id, d.started))
+      return `Gemini already wrote the result of ${d.task_id} in ${name} and is closing (agy finishes its reply; usually under a minute). Try again in a moment.`;
+    if (minutes < limit + 2)
+      return `Gemini is already working in ${name} on ${d.task_id} (for ${minutes.toFixed(1)} min). One task at a time per project: wait until it finishes (gemini_status).`;
+  }
+  return null;
+}
+
+// ------------------------------------------------ which files Gemini touched (git status before and after)
+// Snapshot of what git sees as uncommitted changes in the task folder, with a hash per file: a file that was already
+// modified and that Gemini changed again also counts. Whatever .gitignore excludes is not seen.
+function git(dir, args) {
+  const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function gitSnapshot(dir) {
+  const top = git(dir, ["rev-parse", "--show-toplevel"]);
+  if (top === null) return null;
+  // In work/ the user's own tasks and workspace are git-ignored (see .gitignore), so ignored files are listed too,
+  // one by one; board/logs/ is skipped because the bridge itself writes there during the task. In project folders
+  // ignored files are left out (they would include node_modules, .venv…).
+  const inWork = dir === WORK;
+  const out = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", ...(inWork ? ["--ignored=traditional"] : []), "--", "."]);
+  if (out === null) return null;
+  const snap = new Map();
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    if (xy[0] === "R" || xy[0] === "C") i++; // with -z, a rename carries its origin in the next field
+    const abs = path.resolve(top.trim(), e.slice(3));
+    let h = "deleted";
+    try {
+      const st = fs.statSync(abs);
+      h = st.isFile() ? createHash("sha256").update(fs.readFileSync(abs)).digest("hex") : "folder";
+    } catch {}
+    const rel = path.relative(dir, abs).split(path.sep).join("/");
+    if (inWork && rel.startsWith("board/logs/")) continue;
+    snap.set(rel, `${xy}:${h}`);
+  }
+  return snap;
+}
+
+// Board paths in lower case with "/" to compare: `src\app.js` -> src/app.js.
+function normalizePath(r) {
+  return r.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase();
+}
+
+// Paths in backticks in the task's "## Deliverables" section.
+function deliverablePaths(taskFile) {
+  const lines = fs.readFileSync(taskFile, "utf8").split(/\r?\n/);
+  const from = lines.findIndex((l) => /^##\s+Deliverables/i.test(l));
+  if (from < 0) return [];
+  const paths = [];
+  for (const l of lines.slice(from + 1)) {
+    if (/^##\s/.test(l)) break;
+    for (const m of l.matchAll(/`([^`]+)`/g)) if (/[./\\]/.test(m[1]) && !/\s/.test(m[1].trim())) paths.push(normalizePath(m[1]));
+  }
+  return paths;
+}
+
+// `do_not_touch:` in the header: comma-separated list (with or without brackets) of files or folders.
+function doNotTouchPaths(taskFile) {
+  const v = (header(taskFile).do_not_touch ?? "").replace(/^\[|\]$/g, "");
+  return v.split(",").map((x) => normalizePath(x.replace(/^["'`]|["'`]$/g, ""))).filter(Boolean);
+}
+
+// The path is that one, is inside that folder, or ends with it (tasks sometimes quote only the end of a path).
+function matches(p, patterns) {
+  const r = p.toLowerCase();
+  return patterns.some((x) => r === x || r.startsWith(x + "/") || r.endsWith("/" + x));
+}
+
+// What Gemini wrote with its editing tools (paths relative to the task folder) and the commands it ran (lower case,
+// with "/"). git does not know who changed a file; this attributes changes to Gemini.
+function geminiWrites(stdout, dir) {
+  const p = parseOutput(stdout);
+  const files = new Set();
+  const commands = [];
+  for (const e of Array.isArray(p) ? p : []) {
+    const su = e?.step_update;
+    if (e?.event !== "step_update" || su?.step_type !== "tool" || su.state !== "DONE") continue;
+    const q = su.tool_info?.parameters ?? {};
+    const target = q.Path ?? q.TargetFile ?? q.AbsolutePath;
+    if (target && /write|edit|replace|create|delete|move|rename/i.test(su.tool_name))
+      files.add(path.relative(dir, path.resolve(dir, String(target))).split(path.sep).join("/"));
+    if (q.CommandLine) commands.push(String(q.CommandLine).replace(/\\/g, "/").toLowerCase());
+  }
+  return { files: [...files].sort(), commands };
+}
+
+function filesChanged(task_id, dir, before, stdout) {
+  const after = gitSnapshot(dir);
+  if (!before || !after) return { measured: false, reason: "the folder is not a git repository or git failed" };
+  const changed = [];
+  for (const [k, v] of after) if (before.get(k) !== v) changed.push(k);
+  for (const k of before.keys()) if (!after.has(k)) changed.push(k); // back to how it is in the last commit
+  changed.sort();
+  const taskFile = boardPath("tasks", `${task_id}.md`);
+  const expected = deliverablePaths(taskFile);
+  if (dir === WORK) expected.push(`board/results/${task_id.toLowerCase()}.md`);
+  const dnt = doNotTouchPaths(taskFile);
+  const g = geminiWrites(stdout, dir);
+  const named = (t) => g.commands.some((c) => c.includes(t.toLowerCase()));
+  const changedDnt = changed.filter((t) => matches(t, dnt) && !matches(t, g.files.map((x) => x.toLowerCase())));
+  // In work/, another task running at the same time (e.g. in another project) gets its result and round notes written
+  // to the same board: not this task's business unless Gemini itself edited them.
+  const editedLower = g.files.map((x) => x.toLowerCase());
+  const otherTaskBoardFile = (t) =>
+    dir === WORK && /^board\/(results|rounds)\/t-\d{4}/i.test(t) && !t.toLowerCase().includes(task_id.toLowerCase()) && !editedLower.includes(t.toLowerCase());
+  return {
+    measured: true,
+    changed,
+    edited_by_gemini: g.files,
+    outside_deliverables: expected.length ? changed.filter((t) => !matches(t, expected) && !otherTaskBoardFile(t)) : [],
+    // ⛔ Gemini edited it with its tools; ⚠ it changed and a Gemini command names it; the rest changed with no trace of Gemini.
+    do_not_touch: g.files.filter((t) => matches(t, dnt)),
+    do_not_touch_by_command: changedDnt.filter(named),
+    do_not_touch_untraced: changedDnt.filter((t) => !named(t)),
+  };
+}
+
+function shortList(l, max = 30) {
+  return l.slice(0, max).join(", ") + (l.length > max ? ` … and ${l.length - max} more` : "");
+}
+
+// Lines for gemini_status (wait.mjs prints the same).
+function fileLines(a) {
+  if (!a) return [];
+  if (!a.measured) return [`   files changed: could not be measured (${a.reason})`];
+  const l = [`   files changed (${a.changed.length}; git status before and after, ignored files excluded): ${a.changed.length ? shortList(a.changed) : "none"}`];
+  if (a.edited_by_gemini?.length) l.push(`   edited with Gemini's tools: ${shortList(a.edited_by_gemini)}`);
+  if (a.outside_deliverables.length) l.push(`   ⚠ outside Deliverables (includes anything someone else changed there during the task): ${shortList(a.outside_deliverables)}`);
+  if (a.do_not_touch.length) l.push(`   ⛔ Gemini edited do_not_touch paths: ${shortList(a.do_not_touch)}`);
+  if (a.do_not_touch_by_command?.length) l.push(`   ⚠ do_not_touch paths changed and a Gemini command names them: ${shortList(a.do_not_touch_by_command)}`);
+  if (a.do_not_touch_untraced?.length) l.push(`   · do_not_touch paths changed with no trace of Gemini (parallel work?): ${shortList(a.do_not_touch_untraced)}`);
+  return l;
+}
+
+// Is the result from this round? Gemini writes the result and agy keeps closing its reply for 30-60 s; in round 2 the
+// file already existed from round 1.
+function resultIsFresh(task_id, started) {
+  try {
+    return fs.statSync(boardPath("results", `${task_id}.md`)).mtimeMs >= Date.parse(started) - 2000;
+  } catch {
+    return false;
+  }
+}
+
+function resultState(task_id, started) {
+  if (!fs.existsSync(boardPath("results", `${task_id}.md`))) return "no";
+  return !started || resultIsFresh(task_id, started) ? "yes" : "yes, from a previous round";
+}
+
+// ------------------------------------------------ rounds: what Claude asked and what Gemini delivered in each one
+// board/rounds/ is written only by the bridge when delegating: T-NNNN.notes.md (the note of each round) and
+// T-NNNN.rN.result.md (the result of round N, copied before Gemini replaces it in the next round).
+function startingRound(task_id) {
+  const rev = boardPath("reviews", `${task_id}.md`);
+  return fs.existsSync(rev) ? (parseInt(header(rev).round, 10) || 1) + 1 : 1;
+}
+
+function prepareRound(task_id, note, started, round) {
+  fs.mkdirSync(ROUNDS, { recursive: true });
+  let saved = null;
+  const res = boardPath("results", `${task_id}.md`);
+  if (fs.existsSync(res)) {
+    const n = parseInt(header(res).round, 10) || round - 1 || 1;
+    const dest = path.join(ROUNDS, `${task_id}.r${n}.result.md`);
+    if (!fs.existsSync(dest)) {
+      fs.copyFileSync(res, dest);
+      saved = path.relative(WORK, dest);
+    }
+  }
+  const notes = path.join(ROUNDS, `${task_id}.notes.md`);
+  if (!fs.existsSync(notes))
+    fs.writeFileSync(notes, `# ${task_id} · Claude's notes per round\n\nWritten by the bridge when delegating (the \`note\` of gemini_delegate_task); do not edit by hand.\n`, "utf8");
+  fs.appendFileSync(notes, `\n## Round ${round} · ${new Date(started).toLocaleString(undefined, { hour12: false })}\n\n${note?.trim() || "(no note)"}\n`, "utf8");
+  return saved;
+}
+
+// What the prompt says about the round (rounds: board/rounds as Gemini sees it).
+function roundText(round, rounds) {
+  return round > 1
+    ? `This is ROUND ${round}. Replace the WHOLE result, with round: ${round} in its header; do not append the new round ` +
+        `to the end of the previous one: the bridge already saved previous rounds in ${rounds}. Do not modify ${rounds}.`
+    : `This is round 1 (round: 1 in the result header). Do not modify ${rounds}.`;
+}
+
+function stateFile(task_id) {
+  return path.join(LOGS, `${task_id}.state.json`);
+}
+
+// Readable progress of the current round (followed by `node tools/watch.mjs` in a terminal, no tokens).
+function liveFile(task_id) {
+  return path.join(LOGS, `${task_id}.live.txt`);
+}
+
+function lastLines(file, n) {
+  try {
+    const l = fs.readFileSync(file, "utf8").trimEnd().split(/\r?\n/);
+    return { total: l.length, last: l.slice(-n) };
+  } catch {
+    return { total: 0, last: [] };
+  }
+}
+
+function saveState(task_id, data) {
+  fs.mkdirSync(LOGS, { recursive: true });
+  fs.writeFileSync(stateFile(task_id), JSON.stringify({ task_id, ...data }, null, 2), "utf8");
+}
+
+function registerGemini(server) {
+  server.registerTool(
+    "gemini_delegate_task",
+    {
+      title: "Delegate a board task to Gemini",
+      description:
+        "Launches Gemini (Antigravity CLI, `agy -p`) in the background to execute board/tasks/<task_id>.md. Returns at once. " +
+        "Gemini writes its report to board/results/<task_id>.md. Check progress with gemini_status, or wait with tools/wait.mjs. " +
+        "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/.",
+      inputSchema: {
+        task_id: z.string().describe("Task id, e.g. T-0001"),
+        note: z.string().optional().describe("Extra instruction for this round (optional)"),
+        project: z.string().optional().describe("Optional, as a check: must match the `project:` in the task header"),
+      },
+    },
+    async ({ task_id, note, project }) => {
+      const g = depthGuard();
+      if (g) return g;
+      const invalid = validateTask(task_id);
+      if (invalid) return fail(invalid);
+      const proj = taskProject(task_id, project);
+      if (proj.error) return fail(proj.error);
+      if (jobs.get(task_id)?.status === "running") return fail(`Gemini is already working on ${task_id}.`);
+      const busy = projectBusy(proj.name, task_id);
+      if (busy) return fail(busy);
+      // Shared lock: another Claude instance may have launched this task already.
+      if (fs.existsSync(stateFile(task_id))) {
+        const prev = JSON.parse(fs.readFileSync(stateFile(task_id), "utf8"));
+        const minutes = (Date.now() - Date.parse(prev.started)) / 60000;
+        if (prev.status === "running" && minutes < (prev.minutes ?? AGY_MINUTES) + 2)
+          return fail(`Another instance launched ${task_id} ${minutes.toFixed(1)} min ago and it is still running. Wait or check gemini_status.`);
+      }
+      const environment = projectEnvironment(proj);
+      const limit = environment.minutes ?? AGY_MINUTES;
+      const started = new Date().toISOString();
+      const projectName = proj.name ?? null;
+      const round = startingRound(task_id);
+      jobs.set(task_id, { started, status: "running", project: projectName, round, minutes: limit });
+      saveState(task_id, { started, status: "running", project: projectName, round, minutes: limit });
+      // Before the git snapshot: what the bridge writes to board/rounds/ must not count as a change by Gemini.
+      let saved = null;
+      let roundError = null;
+      try {
+        saved = prepareRound(task_id, note, started, round);
+      } catch (e) {
+        roundError = e.message;
+      }
+      const fpBefore = fingerprint(proj.dir);
+      const gitBefore = gitSnapshot(proj.dir);
+      const live = liveFile(task_id);
+      try {
+        fs.writeFileSync(
+          live,
+          `Gemini · ${task_id} · round ${round} · ${projectName ?? "work/"} · started ${new Date(started).toLocaleString(undefined, { hour12: false })}\n` +
+            (environment.summary.length ? `environment: ${environment.summary.join("; ")}\n` : ""),
+          "utf8"
+        );
+      } catch {}
+      run(AGY, agyArgs(executorPrompt(task_id, note, proj, round, environment.summary), AGY_MODE, limit, AGY_SKIP_PERMISSIONS, "stream-json"), {
+        minutes: limit,
+        label: `${task_id}-gemini`,
+        cwd: proj.dir,
+        live,
+        envExtra: environment.extra,
+      }).then((r) => {
+        const j = agyResult(r.stdout);
+        const status = r.timedOut ? "timed_out" : r.code === 0 && j?.status === "SUCCESS" ? "finished" : "failed";
+        const data = {
+          started,
+          project: projectName,
+          round,
+          minutes: limit,
+          environment: environment.summary,
+          ended: new Date().toISOString(),
+          status,
+          exit_code: r.code,
+          agy_status: j?.status ?? null,
+          log: r.log ? path.relative(WORK, r.log) : null,
+          response: truncate(j?.response ?? j?.error ?? r.stderr, 3000),
+          integrity: compareFingerprints(fpBefore, fingerprint(proj.dir)),
+          files: filesChanged(task_id, proj.dir, gitBefore, r.stdout),
+          steps: agySteps(r.stdout),
+        };
+        jobs.set(task_id, data);
+        saveState(task_id, data);
+        const a = data.files;
+        const dntCount = a.measured ? a.do_not_touch.length + a.do_not_touch_by_command.length : 0;
+        try {
+          fs.appendFileSync(
+            live,
+            `${clock()}  ■ END: ${status} · result on board: ${resultState(task_id, started)} · integrity: ${data.integrity === "ok" ? "ok" : "ALERT"} · files: ` +
+              (a.measured
+                ? `${a.changed.length}${a.outside_deliverables.length ? `, ${a.outside_deliverables.length} outside Deliverables` : ""}${dntCount ? `, ⛔ ${dntCount} do_not_touch` : ""}`
+                : "not measured") +
+              "\n",
+            "utf8"
+          );
+        } catch {}
+      });
+      return ok(
+        `Gemini started ${task_id}, round ${round} (${started}) in ${proj.name ? `project ${proj.name} (${proj.dir})` : "work/"}. ` +
+          `Model: ${process.env.AGY_MODEL || "agy's default"}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
+          `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}.\n` +
+          `When it finishes there will be a report in board/results/${task_id}.md.\n` +
+          (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
+          environment.warnings.map((w) => `Note: ${w}\n`).join("") +
+          (roundError
+            ? `Note: the round could not be saved in board/rounds/ (${roundError}).\n`
+            : `This round's note is in board/rounds/${task_id}.notes.md${saved ? `; the previous result, in ${saved}` : ""}.\n`) +
+          `To wait without polling (no tokens): run \`node "${path.join(ROOT, "tools", "wait.mjs")}" ${task_id}\` in the background; ` +
+          "it returns when Gemini finishes, with the status, the result and the files changed." +
+          (gitBefore ? "" : `\nNote: ${proj.dir} is not a git repository; files changed will not be measured.`)
+      );
+    }
+  );
+
+  server.registerTool(
+    "gemini_status",
+    {
+      title: "Status of Gemini's runs",
+      description: "Shows whether Gemini is still working on a task (or all of them), how it ended, and whether it left its result on the board.",
+      inputSchema: { task_id: z.string().optional().describe("Omit to see all") },
+    },
+    async ({ task_id }) => {
+      const ids = task_id
+        ? [task_id]
+        : fs.existsSync(LOGS)
+          ? fs.readdirSync(LOGS).filter((f) => f.endsWith(".state.json")).map((f) => f.replace(".state.json", ""))
+          : [];
+      if (!ids.length) return ok("No runs recorded.");
+      const blocks = ids.map((id) => {
+        let d = jobs.get(id);
+        if (!d && fs.existsSync(stateFile(id))) d = JSON.parse(fs.readFileSync(stateFile(id), "utf8"));
+        if (!d) return `${id}: no run recorded · result on board: ${resultState(id, null)}`;
+        const result = resultState(id, d.started);
+        const running = d.status === "running";
+        // statusText is only for display: d may be the live object in `jobs` and is not modified.
+        let statusText = d.status;
+        if (running && !jobs.has(id)) {
+          // Launched by another bridge process: still running while within its time limit.
+          const minutes = (Date.now() - Date.parse(d.started)) / 60000;
+          statusText =
+            minutes < (d.minutes ?? AGY_MINUTES) + 2
+              ? "running (launched from another bridge instance)"
+              : "unknown (the bridge restarted during the run)";
+        }
+        if (running && result === "yes") statusText += " · result ready, closing (agy is finishing its reply)";
+        let progress = "";
+        if (running) {
+          const { total, last } = lastLines(liveFile(id), 5);
+          if (total > 1) progress = `   progress (${total - 1} lines; live: node tools/watch.mjs ${id}):\n${last.map((l) => `     ${l}`).join("\n")}`;
+        }
+        return [
+          `${id}: ${statusText}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : ""} · started ${d.started}${d.ended ? ` · ended ${d.ended}` : ""} · result on board: ${result}`,
+          d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
+          ...fileLines(d.files),
+          progress,
+          d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",
+          d.log ? `   log: ${d.log}` : "",
+          d.response ? `   agy reply: ${d.response}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      });
+      return ok(blocks.join("\n\n"));
+    }
+  );
+
+  server.registerTool(
+    "gemini_ask",
+    {
+      title: "Ask Gemini a quick question",
+      description:
+        "One-off question to Gemini in plan mode: it does not edit, does not run commands and only reads inside its folder. " +
+        "Waits for the answer (max. 5 min). For real work use gemini_delegate_task. With `project` (a sibling folder) Gemini answers looking at that folder's code.",
+      inputSchema: {
+        question: z.string(),
+        project: z.string().optional().describe("Sibling folder where Gemini runs (empty = work/)"),
+      },
+    },
+    async ({ question, project }) => {
+      const g = depthGuard();
+      if (g) return g;
+      const proj = resolveProject(project);
+      if (proj.error) return fail(proj.error);
+      // In plan mode (agy 1.5.30) commands and reading outside the working folder are denied, and a single denied
+      // attempt leaves the whole reply empty: Gemini is asked to read only inside the folder.
+      const readOnly =
+        "Do not run terminal commands and do not read files outside this folder: in this mode both are blocked and a single " +
+        "attempt leaves your reply empty. To find something out, read files and list folders in this folder with your reading " +
+        "tools; if a guide sends you to read something outside, skip it and say so in the reply.";
+      const prompt = proj.name
+        ? `You are in the folder of project ${proj.name}, read-only. Its rules and context may be in CLAUDE.md or AGENTS.md. ` +
+          `${readOnly} Answer in the language of the question.\n\nQuestion: ${question}`
+        : `${readOnly} Answer in the language of the question.\n\nQuestion: ${question}`;
+      const r = await run(AGY, agyArgs(prompt, "plan", 5), { minutes: 6, label: "ask-gemini", cwd: proj.dir });
+      const j = tryJSON(r.stdout);
+      if (j && !String(j.response ?? "").trim() && j.denied_actions?.length) {
+        const actions = [...new Set(j.denied_actions.map((a) => a.display_name || a.action))].join(", ");
+        return fail(
+          `Gemini did not answer: agy blocked ${actions}. In questions (plan mode) commands are not run and nothing is read outside ` +
+            `${proj.name ? `folder ${proj.name}` : "work/"}, and one blocked attempt is enough to empty the reply. ` +
+            `Rephrase the question so it can be answered by reading inside that folder, or delegate a task. ` +
+            `Log: ${r.log ? path.relative(WORK, r.log) : "(no log)"}`
+        );
+      }
+      return summarize(r, "response");
+    }
+  );
+}
+
+// ---------------------------------------------------------------- claude mode
+function claudeArgs(prompt, canWriteReviews) {
+  const tools = canWriteReviews ? "Read,Glob,Grep,Write,Edit" : "Read,Glob,Grep";
+  const allowed = ["Read(./**)", "Glob", "Grep"];
+  if (canWriteReviews) allowed.push("Edit(./board/reviews/**)", "Write(./board/reviews/**)");
+  return [
+    "-p", prompt,
+    "--output-format", "json",
+    "--tools", tools,
+    "--allowedTools", ...allowed,
+    // Ignores ~/.claude/settings.json: if it allows Write/Edit/Bash everywhere, those rules would win over these.
+    "--setting-sources", "project",
+    "--permission-mode", "dontAsk",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+  ];
+}
+
+function registerClaude(server) {
+  server.registerTool(
+    "claude_ask",
+    {
+      title: "Ask Claude a question",
+      description: "Question to Claude Code (`claude -p`), read-only, inside the bridge's work folder. Waits for the answer (max. 10 min).",
+      inputSchema: { question: z.string() },
+    },
+    async ({ question }) => {
+      const g = depthGuard();
+      if (g) return g;
+      const r = await run(CLAUDE, claudeArgs(question, false), { minutes: CLAUDE_MINUTES, label: "ask-claude" });
+      return summarize(r, "result");
+    }
+  );
+
+  server.registerTool(
+    "claude_review_task",
+    {
+      title: "Ask Claude to review a task",
+      description:
+        "Claude reviews board/tasks/<id>.md against board/results/<id>.md and the deliverables, and writes its verdict to board/reviews/<id>.md (it can only write there).",
+      inputSchema: { task_id: z.string() },
+    },
+    async ({ task_id }) => {
+      const g = depthGuard();
+      if (g) return g;
+      const invalid = validateTask(task_id);
+      if (invalid) return fail(invalid);
+      const prompt = [
+        "You are the REVIEWER agent. Read PROTOCOL.md and follow it.",
+        `Review the task board/tasks/${task_id}.md against the report board/results/${task_id}.md and the deliverables it mentions.`,
+        `Write your review to board/reviews/${task_id}.md following board/templates/review.md, in the language of the task. Do not modify anything else.`,
+        "End with one line: VERDICT: approved | changes.",
+      ].join("\n");
+      const r = await run(CLAUDE, claudeArgs(prompt, true), { minutes: CLAUDE_MINUTES, label: `${task_id}-claude-review` });
+      return summarize(r, "result");
+    }
+  );
+}
+
+// ---------------------------------------------------------------- startup
+if (MODE !== "gemini" && MODE !== "claude") {
+  console.error("Usage: node bridge.mjs gemini|claude");
+  process.exit(2);
+}
+fs.mkdirSync(LOGS, { recursive: true });
+const server = new McpServer({ name: `bridge-${MODE}`, version: "1.0.0" });
+if (MODE === "gemini") registerGemini(server);
+else registerClaude(server);
+await server.connect(new StdioServerTransport());
+console.error(`[bridge-${MODE}] ready · work=${WORK} · depth=${DEPTH} · exe=${MODE === "gemini" ? AGY : CLAUDE}`);
