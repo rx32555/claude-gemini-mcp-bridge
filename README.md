@@ -11,6 +11,18 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
                          (all through work/board/: tasks, results, reviews)
 ```
 
+> **Is this allowed by Google?** The bridge only runs the **official, unmodified `agy` CLI in headless mode
+> (`agy -p`)**, called as a subagent from another agent, which is exactly what Google's Antigravity terms and FAQ list
+> as permitted. It never reads or reuses your Antigravity credentials, never modifies or proxies the runtime, and uses
+> only documented flags. That does not mean Google endorses this project, and enforcement is automated: see
+> [Using `agy` correctly](#using-agy-correctly-googles-terms) for the details and the sources.
+
+> **What does it cost? No API keys, no per-token billing.** Both agents run through the official apps signed in with
+> **your own accounts**, so the work counts against your plans' usage limits: each delegated task uses your Gemini quota,
+> and planning and reviewing use your Claude usage. Antigravity has a free tier (a weekly quota), and Google AI Pro or
+> Ultra refresh the quota every five hours. For regular use, **a paid plan on both sides is recommended** (e.g. Claude
+> Pro or higher, Google AI Pro or higher); free tiers are fine to try it but run out quickly. One person per plan.
+
 ## Quick start
 
 1. Install **Node.js 20+**, **git**, and the official **Google Antigravity CLI** (`agy`) from
