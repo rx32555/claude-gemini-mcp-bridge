@@ -598,7 +598,7 @@ function shortList(l, max = 30) {
 function fileLines(a) {
   if (!a) return [];
   if (!a.measured) return [`   files changed: could not be measured (${a.reason})`];
-  const l = [`   files changed (${a.changed.length}; git status before and after, ignored files excluded): ${a.changed.length ? shortList(a.changed) : "none"}`];
+  const l = [`   files changed (${a.changed.length}; git status before and after): ${a.changed.length ? shortList(a.changed) : "none"}`];
   if (a.edited_by_gemini?.length) l.push(`   edited with Gemini's tools: ${shortList(a.edited_by_gemini)}`);
   if (a.outside_deliverables.length) l.push(`   ⚠ outside Deliverables (includes anything someone else changed there during the task): ${shortList(a.outside_deliverables)}`);
   if (a.do_not_touch.length) l.push(`   ⛔ Gemini edited do_not_touch paths: ${shortList(a.do_not_touch)}`);
