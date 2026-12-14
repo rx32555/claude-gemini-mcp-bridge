@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Setup wizard for the Claude ⇄ Gemini MCP bridge.
 //
-//   node setup.mjs             interactive (press Enter to accept each default)
-//   node setup.mjs --yes       accept every default without asking
+//   node setup.mjs             interactive: Enter accepts each default, and with no answer in 10 s the default is taken,
+//                              so it also runs unattended
+//   node setup.mjs --yes       accept every default without asking or waiting
+//   --timeout=N                seconds to wait for each answer (default 10; 0 = wait forever)
+//   --interactive              ask even when stdin is not a terminal (e.g. piped input)
 //
 // Options: --no-install (skip npm), --no-tools (never install git, agy or claude, only detect them), --no-desktop (do
 // not touch Claude Desktop's config), --no-claude-code (do not register in the Claude Code CLI), --no-sample (no sample
@@ -26,23 +29,36 @@ const WIN = process.platform === "win32";
 const MAC = process.platform === "darwin";
 const HOME = os.homedir();
 const flags = new Set(process.argv.slice(2));
-const interactive = process.stdin.isTTY && !flags.has("--yes");
+const interactive = (process.stdin.isTTY || flags.has("--interactive")) && !flags.has("--yes");
+// Seconds to wait for each answer before taking the default (--timeout=N; 0 = wait forever).
+const timeoutArg = process.argv.slice(2).find((a) => a.startsWith("--timeout="));
+const TIMEOUT = timeoutArg ? Math.max(0, Number(timeoutArg.split("=")[1]) || 0) : 10;
 const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
 
 let step = 0;
 const title = (t) => console.log(`\n\x1b[1m[${++step}] ${t}\x1b[0m`);
+// The classic Windows console font has no ✓/✗: plain ASCII there, symbols in Windows Terminal and elsewhere.
+const fancy = !WIN || !!process.env.WT_SESSION || !!process.env.TERM_PROGRAM;
 const info = (t) => console.log(`    ${t}`);
-const good = (t) => console.log(`    \x1b[32m✓\x1b[0m ${t}`);
-const warn = (t) => console.log(`    \x1b[33m!\x1b[0m ${t}`);
-const bad = (t) => console.log(`    \x1b[31m✗\x1b[0m ${t}`);
+const good = (t) => console.log(`    \x1b[32m${fancy ? "✓" : "[ok]"}\x1b[0m ${t}`);
+const warn = (t) => console.log(`    \x1b[33m${fancy ? "!" : "[!]"}\x1b[0m ${t}`);
+const bad = (t) => console.log(`    \x1b[31m${fancy ? "✗" : "[x]"}\x1b[0m ${t}`);
 
 async function ask(question, def = "") {
   if (!rl) {
     info(`${question} → ${def === "" ? "(empty)" : def}`);
     return def;
   }
-  const a = (await rl.question(`    ${question}${def !== "" ? ` [${def}]` : ""}: `)).trim();
-  return a === "" ? def : a;
+  const prompt = `    ${question}${def !== "" ? ` [${def}]` : ""}${TIMEOUT ? ` (${TIMEOUT} s)` : ""}: `;
+  try {
+    const a = (await rl.question(prompt, TIMEOUT ? { signal: AbortSignal.timeout(TIMEOUT * 1000) } : {})).trim();
+    return a === "" ? def : a;
+  } catch (e) {
+    if (e?.name !== "AbortError") throw e;
+    // No answer in time: take the default, so the setup also runs unattended.
+    process.stdout.write(`${def === "" ? "(empty)" : def}  (no answer in ${TIMEOUT} s: default)\n`);
+    return def;
+  }
 }
 
 async function confirm(question, def = true) {
@@ -52,6 +68,12 @@ async function confirm(question, def = true) {
 
 function run(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, ...opts });
+}
+
+// A fixed command line (never user input) through cmd.exe, for npm and other .cmd shims. Done by hand instead of
+// spawn's `shell` option, which Node 24+ deprecates when arguments are passed (DEP0190).
+function runCmd(line, opts = {}) {
+  return run(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], { ...opts, windowsVerbatimArguments: true });
 }
 
 function which(name) {
@@ -65,8 +87,8 @@ function findExe(envVar, candidates, name) {
 }
 
 function version(exe) {
-  // .cmd/.bat shims (npm installs) need a shell on Windows; the arguments here are fixed.
-  const r = run(exe, ["--version"], { shell: WIN && /\.(cmd|bat)$/i.test(exe), timeout: 30000 });
+  // .cmd/.bat shims (npm installs) need cmd.exe on Windows.
+  const r = WIN && /\.(cmd|bat)$/i.test(exe) ? runCmd(`"${exe}" --version`, { timeout: 30000 }) : run(exe, ["--version"], { timeout: 30000 });
   return r.status === 0 ? (r.stdout || r.stderr).trim().split(/\r?\n/)[0] : null;
 }
 
@@ -134,8 +156,15 @@ if (!gitVersion) {
   if (!gitVersion) info("Install it from https://git-scm.com (or your package manager) and run setup again to enable that check.");
 }
 if (gitVersion) good(gitVersion);
-if (gitVersion && run("git", ["rev-parse", "--is-inside-work-tree"], { cwd: ROOT }).status !== 0)
-  warn("This folder is not a git repository yet: run `git init` (or add it in GitHub Desktop) so file changes can be measured.");
+if (gitVersion && run("git", ["rev-parse", "--is-inside-work-tree"], { cwd: ROOT }).status !== 0) {
+  warn("This folder is not a git repository (e.g. it was downloaded as a ZIP): without one the bridge cannot measure");
+  info("which files Gemini changed in its workspace.");
+  if (await confirm("Create one here with `git init`?", true)) {
+    const r = run("git", ["init", "-q", "-b", "main"], { cwd: ROOT });
+    if (r.status === 0) good("git repository created (no commits needed: the bridge only compares `git status`).");
+    else warn(`git init failed: ${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}`);
+  }
+}
 
 // ------------------------------------------------------------------ 2. Dependencies
 title("Dependencies (npm)");
@@ -143,7 +172,8 @@ if (flags.has("--no-install")) info("Skipped (--no-install).");
 else {
   const lock = fs.existsSync(path.join(ROOT, "package-lock.json"));
   info(`Running npm ${lock ? "ci" : "install"} (versions pinned in package.json)…`);
-  const r = run("npm", [lock ? "ci" : "install", "--no-audit", "--no-fund"], { cwd: ROOT, stdio: "inherit", shell: WIN });
+  const npmArgs = [lock ? "ci" : "install", "--no-audit", "--no-fund", "--loglevel=error"];
+  const r = WIN ? runCmd(`npm ${npmArgs.join(" ")}`, { cwd: ROOT, stdio: "inherit" }) : run("npm", npmArgs, { cwd: ROOT, stdio: "inherit" });
   if (r.status !== 0) {
     bad("npm failed. Check your connection or proxy and run setup again.");
     process.exit(1);
@@ -333,11 +363,12 @@ else
 title("Claude Code CLI");
 if (flags.has("--no-claude-code")) info("Skipped (--no-claude-code).");
 else if (!claudeVersion) info("claude not found: skipped.");
+else if (WIN && /\.(cmd|bat)$/i.test(claude))
+  // An npm-installed claude is a .cmd shim, and cmd.exe would mangle the JSON argument: leave it to the user.
+  info("claude is an npm shim here: add the servers by hand with `claude mcp add-json` (see config/claude-desktop.snippet.json).");
 else if (await confirm("Also register \"board\" and \"gemini\" in the Claude Code CLI (user scope)?", false)) {
   for (const name of ["board", "gemini"]) {
-    const r = run(claude, ["mcp", "add-json", "--scope", "user", name, JSON.stringify({ type: "stdio", ...servers[name] })], {
-      shell: WIN && /\.(cmd|bat)$/i.test(claude),
-    });
+    const r = run(claude, ["mcp", "add-json", "--scope", "user", name, JSON.stringify({ type: "stdio", ...servers[name] })]);
     if (r.status === 0) good(`claude mcp add-json ${name}`);
     else warn(`Could not add "${name}" (${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}). Add it by hand with \`claude mcp add-json\`.`);
   }

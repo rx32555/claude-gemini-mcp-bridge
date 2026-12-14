@@ -31,9 +31,10 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
    - **macOS / Linux**: `bash setup.sh`
 
    It installs whatever is missing, **asking before each install** (see [Requirements](#requirements)), signs you in to
-   the Antigravity CLI (it opens your browser), asks a few options (Enter accepts the defaults), writes the config
-   files, offers to add the servers to Claude Desktop (with a backup of its config), creates a sample task and runs a
-   self-test.
+   the Antigravity CLI (it opens your browser), asks a few options, writes the config files, offers to add the servers
+   to Claude Desktop (with a backup of its config), creates a sample task and runs a self-test. **Every question takes
+   its default after 10 seconds without an answer**, so you can also just let it run; the only step that needs you is
+   signing in to Google in the browser.
 2. Quit Claude Desktop completely (also from the tray) and open it again.
 3. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
    To watch Gemini live, in a terminal: `node tools/watch.mjs`.
@@ -136,11 +137,12 @@ The setup installs the rest when it is missing, **asking first** and always with
 |---|---|---|
 | Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`, or, without winget (e.g. Windows Sandbox), the LTS MSI straight from nodejs.org, SHA-256 verified (`tools/install-windows.ps1`); `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
 | npm packages | MCP SDK, filesystem server, zod (versions pinned in `package-lock.json`) | `npm ci` |
-| git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`, or, without winget, the latest Git for Windows release from GitHub, SHA-256 verified; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager |
+| git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`, or, without winget, the latest Git for Windows release from GitHub, SHA-256 verified; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager. If the folder is not a git repository (e.g. downloaded as a ZIP), it offers `git init` |
 | Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 |
 | Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
 
-Setup options: `--yes` (accept every default, for unattended runs; it does not sign you in), `--no-tools` (only detect
+Setup options: `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
+default at once, without waiting; it does not sign you in), `--interactive` (ask even if the input is not a terminal), `--no-tools` (only detect
 git, agy and claude, never install them), `--no-install` (skip npm), `--no-desktop`, `--no-claude-code`, `--no-sample`,
 `--no-test`.
 

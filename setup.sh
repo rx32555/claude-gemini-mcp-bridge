@@ -12,7 +12,9 @@ node_ok() {
 if ! node_ok; then
   echo "Node.js 20 or newer is required and was not found."
   if [ "$(uname)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
-    read -r -p "Install Node.js with Homebrew now? (Y/n) " answer
+    # 10 s without an answer = yes (the default), so it can also run unattended.
+    answer=""
+    read -r -t 10 -p "Install Node.js with Homebrew now? (Y/n, 10 s: yes) " answer || echo
     if [ -z "$answer" ] || [ "${answer#[Yy]}" != "$answer" ]; then
       brew install node
     fi
