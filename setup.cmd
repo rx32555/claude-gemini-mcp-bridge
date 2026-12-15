@@ -11,13 +11,14 @@ if not errorlevel 1 goto run
 echo Node.js 20 or newer is required and was not found.
 where winget >nul 2>nul
 if errorlevel 1 goto direct
-choice /t 10 /d Y /m "Install Node.js LTS now with winget (10 s: yes)"
+rem /c YN explicitly: choice's default keys follow the Windows language (S/N in Spanish), and /d Y would be invalid.
+choice /c YN /t 10 /d Y /m "Install Node.js LTS now with winget (10 s: yes)"
 if errorlevel 2 goto manual
 winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements
 goto installed
 
 :direct
-choice /t 10 /d Y /m "Download Node.js LTS from nodejs.org (SHA-256 verified) and install it now (10 s: yes)"
+choice /c YN /t 10 /d Y /m "Download Node.js LTS from nodejs.org (SHA-256 verified) and install it now (10 s: yes)"
 if errorlevel 2 goto manual
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\install-windows.ps1" -What node
 
