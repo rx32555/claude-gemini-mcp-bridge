@@ -105,6 +105,36 @@ Things learned while building and using the bridge. Versions matter: these were 
   existing name instead of adding `gemini-bridge` or `board-bridge`. The `-bridge` suffix is only used when the default
   name is already taken by a different server that is not this bridge.
 
+## Isolated tasks (git worktree)
+
+- **Links vs copies (`worktree_links`)**: git worktrees only check out tracked files from `HEAD`; uncommitted edits and
+  git-ignored dependencies (`node_modules`, `.venv`, local configs) are absent. Entries listed in `worktree_links` (in
+  `config/projects.json`) are only applied when git ignores them in the worktree (`git check-ignore`): folders are
+  linked into the worktree (shared with the original project — writes inside them affect the original), and files are
+  copied (isolated per worktree). Tracked, unignored, or missing paths are skipped with a warning.
+- **`.gitignore` trailing slash on macOS/Linux vs Windows**: on Windows, `fs.symlinkSync(src, dest, "junction")` creates
+  an NTFS directory junction without needing administrator privileges or Developer Mode, and git treats a junction as a
+  directory (so both `node_modules` and `node_modules/` in `.gitignore` match it). On macOS and Linux, a directory
+  symlink is a symlink entry, not a directory, so a trailing `/` in `.gitignore` (e.g. `node_modules/`) does **not**
+  ignore the symlink (`git check-ignore` fails and `git status` would show it as untracked). Write ignored folder names
+  without a trailing slash (`node_modules`, `.venv`) so `worktree_links` works across platforms.
+- **Unlinking before `git worktree remove`**: before removing a worktree (`merge` or `discard --yes`), `tools/worktree.mjs`
+  explicitly removes every symlink/junction from `worktree_links` (and any git-ignored symlink pointing into the original
+  project) via `fs.lstatSync` + `fs.unlinkSync`. On Windows (Node 20+) and POSIX, `fs.unlinkSync` deletes only the
+  junction/symlink itself without recursing into the target, guaranteeing the original folder's contents stay intact.
+- **Read-only `diff` with untracked files**: `tools/worktree.mjs T-NNNN diff` runs `git read-tree HEAD` and `git add -A`
+  against a temporary `GIT_INDEX_FILE` in `os.tmpdir()` and then `git diff --cached` against the base commit. That shows
+  modified, deleted, and brand-new untracked files without modifying the worktree's real index or working tree.
+- **Squash merge and branch cleanup**: `worktree.mjs merge` commits the worktree changes on `bridge/T-NNNN` (supplying
+  fallback `-c user.name`/`user.email` only if git has no identity configured, and `-c commit.gpgsign=false` so the
+  throwaway commit never blocks on GPG), runs `git merge --squash` in the project so Claude makes the final commit, and
+  deletes `bridge/T-NNNN` with `git branch -D` (a squash merge is not an ancestry merge, so `-d` would refuse).
+- **Default location and shared config**: `WORKTREES_DIR` lives in `tools/paths.mjs` (reading `BRIDGE_WORKTREES_DIR` from
+  the environment or `config/mcp-servers.json`, defaulting to `~/.claude-gemini-bridge/worktrees`) so both `bridge.mjs`
+  and `worktree.mjs` agree on it and temporary worktrees stay outside sync folders (Dropbox/OneDrive) and `PROJECTS_ROOT`.
+- **Integrity fingerprint on worktrees**: a linked worktree's `.git` is a file pointing to the repo's common git dir, so
+  `tools/bridge.mjs` hashes both that `.git` file and `hooks/` + `config` under `--git-common-dir`.
+
 ## Tests without quota
 
 - `npm test` runs `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` (`npm run test:cycle` and

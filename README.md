@@ -73,9 +73,10 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
 | `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal: shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/board.mjs` | Table with the status of every task. |
+| `tools/worktree.mjs T-NNNN <diff\|merge\|discard> [--yes]` | Inspect (`diff`, including untracked files), squash-merge into the project (`merge`, staged for Claude to commit), or discard (`discard --yes`) the git worktree of an isolated task. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
-| `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
+| `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, worktree isolation and `tools/worktree.mjs`, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
 | `tools/setup-test.mjs` | Isolated tests for `setup.mjs` (`npm run test:setup`) in a temp folder: fresh install, preserving custom config under `--yes`, Claude Desktop deduplication across aliases/links, and foreign server handling. |
 | `tools/fake-agy.mjs` | Offline test double for `agy` driven by a scenario JSON file (`FAKE_AGY_SCENARIO`). Never uses the network. |
 | `gemini-account.cmd` | Windows menu to sign in, sign out or switch the Google account `agy` uses (and so the bridge), and to see the current account and remaining quota. English, or Spanish on a Spanish-region Windows (`BRIDGE_LANG=en\|es` forces one). Elsewhere: `agy login`, `agy logout`, `agy login --status`, `agy usage`. |
@@ -90,6 +91,32 @@ or pass `effort` to `gemini_delegate_task` / `gemini_ask`, and the bridge swaps 
 that run; without it, `AGY_MODEL` is used as is. It is still just `--model`: no other flag. Higher levels cost a lot more
 quota and time (see the guidance in [`CLAUDE.md`](CLAUDE.md)); `gemini_status`, `gemini_wait` and `tools/wait.mjs` show the model and
 the tokens each run used.
+
+### Isolated tasks (git worktree)
+
+For tasks on a sibling git project (`project: <folder>`), you can run Gemini in a separate git worktree on branch
+`bridge/T-NNNN` so your own working tree stays untouched while Gemini works (useful when Claude edits the same project in
+parallel, or for large or risky changes).
+
+- **How to enable**: add `isolation: worktree` to the task header, or set `"isolation": "worktree"` for that project in
+  `config/projects.json` (a task can opt out with `isolation: none`). Worktrees are created under `BRIDGE_WORKTREES_DIR`
+  (default: `~/.claude-gemini-bridge/worktrees`, outside synced folders).
+- **What a worktree does not carry**: uncommitted changes in the original project (the bridge warns on delegation) and
+  git-ignored files or folders (`node_modules`, `.venv`, local configs). To expose git-ignored paths in the worktree,
+  list their relative paths under `"worktree_links"` in `config/projects.json`: folders are linked (NTFS junction on
+  Windows, symlink on macOS/Linux — **shared** with the original project), and files are copied (isolated). On macOS and
+  Linux, omit the trailing `/` in `.gitignore` (write `node_modules`, not `node_modules/`) so git ignores directory
+  symlinks too.
+- **Review → integrate → commit**:
+  1. Inspect all changes (including new untracked files) without modifying the worktree: `node tools/worktree.mjs T-NNNN diff`.
+     If you request another round (`verdict: changes`), the bridge reuses the same worktree and branch.
+  2. Once approved, squash-merge into the project and remove the worktree and branch:
+     `node tools/worktree.mjs T-NNNN merge`. Changes are left **staged** in the project for Claude to commit (it rejects
+     if the project has uncommitted changes in touched files or if `HEAD` does not contain the base commit; on conflict it
+     leaves everything intact to resolve).
+  3. To throw away a task's worktree and branch completely: `node tools/worktree.mjs T-NNNN discard` (dry run), then
+     `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders are unlinked safely before removal, never deleting the
+     original folder's contents.
 
 ### Safety features
 
@@ -121,6 +148,7 @@ optional):
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
+| `BRIDGE_WORKTREES_DIR` | `~/.claude-gemini-bridge/worktrees` | Folder where isolated git worktrees are created |
 | `BRIDGE_PROTECT` | — | Extra files/folders for the integrity check (separated by `;` on Windows, `:` elsewhere) |
 | `BRIDGE_MAX_DEPTH` | `1` | Loop guard depth |
 

@@ -20,14 +20,18 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
      until Gemini finishes.
    For the user to follow along, `node tools/watch.mjs T-NNNN` in a terminal shows the live progress. If you really must
    look mid-run, one `gemini_status` (it includes the last 5 steps), no more than once every 40 s.
-4. Review: read the result, look at the diff and **re-run the key checks yourself**. What Gemini's result says is its
+4. Review: read the result, look at the diff (for `isolation: worktree`, run `node tools/worktree.mjs T-NNNN diff`, which
+   includes new untracked files) and **re-run the key checks yourself**. What Gemini's result says is its
    own account until you verify it. Look at the files changed: ⚠ outside Deliverables (may be your own parallel work) and
    ⛔ if Gemini edited a `do_not_touch:` path (put that field in the task header whenever you edit the same tree in
    parallel). Also make sure there is no integrity alert.
 5. Write `work/board/reviews/T-NNNN.md` (`verdict: approved` or `changes`). Always write it: `node tools/board.mjs`
    derives the status from it. For changes, delegate again with a `note`; the bridge saves each round in
-   `work/board/rounds/`. At most 3 rounds, then ask the user.
-6. Versioning is yours: Gemini never commits.
+   `work/board/rounds/` (and reuses the same worktree when isolated). At most 3 rounds, then ask the user.
+6. Versioning is yours: Gemini never commits. With `isolation: worktree`, once approved run
+   `node tools/worktree.mjs T-NNNN merge` (stages the squashed changes in the project and removes the worktree and
+   branch) and then make your commit; if rejected completely, clean up with `node tools/worktree.mjs T-NNNN discard --yes`.
+   Use `isolation: worktree` when you edit the same project in parallel or for large/risky tasks.
 
 ### Reasoning effort
 

@@ -21,7 +21,7 @@ import os from "node:os";
 import path from "node:path";
 // Agents launched by the bridge work ONLY in the workspace (or in the task's project folder): tools/, .agents/ and
 // config/ stay out. The workspace is <repo>/work or BRIDGE_WORK_DIR (see paths.mjs).
-import { ROOT, WORK, BOARD, LOGS, ROUNDS, PROJECTS_CONFIG, PROTECT } from "./paths.mjs";
+import { ROOT, WORK, BOARD, LOGS, ROUNDS, PROJECTS_ROOT, PROJECTS_CONFIG, WORKTREES_DIR, PROTECT } from "./paths.mjs";
 import {
   clampWaitSeconds,
   formatOutcome,
@@ -36,8 +36,6 @@ import {
   stateFile,
 } from "./outcome.mjs";
 
-// Folder that holds the sibling projects: tasks with `project:` work in one of its subfolders.
-const PROJECTS_ROOT = path.resolve(process.env.BRIDGE_PROJECTS_ROOT || path.join(ROOT, ".."));
 const MODE = process.argv[2];
 const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
 const MAX_DEPTH = Number(process.env.BRIDGE_MAX_DEPTH ?? 1);
@@ -47,10 +45,6 @@ const WIN = process.platform === "win32";
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA ?? "";
 const HOME = os.homedir();
-const rawWorktrees = process.env.BRIDGE_WORKTREES_DIR?.trim();
-const WORKTREES_DIR = path.resolve(
-  rawWorktrees ? rawWorktrees.replace(/^~(?=$|[\\/])/, HOME) : path.join(HOME, ".claude-gemini-bridge", "worktrees")
-);
 const AGY =
   process.env.AGY_PATH ||
   firstExisting([WIN ? path.join(LOCALAPPDATA, "agy", "bin", "agy.exe") : "", path.join(HOME, ".local", "bin", "agy")], "agy");

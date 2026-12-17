@@ -1,0 +1,553 @@
+#!/usr/bin/env node
+// Inspect, squash-merge, or discard the isolated git worktree of a delegated task.
+// Reads task state and folder paths via tools/paths.mjs (no tokens, no shell, no commits in the project repo).
+//
+//   node tools/worktree.mjs T-NNNN diff
+//   node tools/worktree.mjs T-NNNN merge
+//   node tools/worktree.mjs T-NNNN discard [--yes]
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { WORK, BOARD, LOGS, PROJECTS_ROOT, PROJECTS_CONFIG, WORKTREES_DIR } from "./paths.mjs";
+import { header, readState, stateFile } from "./outcome.mjs";
+
+const WIN = process.platform === "win32";
+const ID_RE = /^T-\d{4}$/;
+const ACTIONS = new Set(["diff", "merge", "discard"]);
+
+function usage() {
+  console.error("Usage: node tools/worktree.mjs T-NNNN <diff|merge|discard> [--yes]");
+  process.exit(2);
+}
+
+function fail(msg, code = 1) {
+  console.error(msg);
+  process.exit(code);
+}
+
+function gitRun(dir, args, env = process.env) {
+  return spawnSync("git", args, { cwd: dir, env, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+}
+
+function git(dir, args, env = process.env) {
+  const r = gitRun(dir, args, env);
+  return r.status === 0 ? r.stdout : null;
+}
+
+function realPath(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const abs = path.resolve(p);
+    const parent = path.dirname(abs);
+    if (parent === abs) return abs;
+    return path.join(realPath(parent), path.basename(abs));
+  }
+}
+
+function normCase(p) {
+  return WIN ? p.toLowerCase() : p;
+}
+
+function samePath(a, b) {
+  return normCase(realPath(a)) === normCase(realPath(b));
+}
+
+function isInside(child, parent) {
+  const rc = normCase(realPath(child));
+  const rp = normCase(realPath(parent));
+  const sep = rp.endsWith(path.sep) ? "" : path.sep;
+  return rc.startsWith(rp + sep);
+}
+
+function isInsideOrSame(child, parent) {
+  return samePath(child, parent) || isInside(child, parent);
+}
+
+function resolveProjectDir(name) {
+  const n = (name ?? "").trim();
+  if (!n || /[\\/:]/.test(n) || n.includes("..") || n === ".") {
+    fail(`Invalid project name in state: "${name}".`);
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true });
+  } catch (e) {
+    fail(`Could not read PROJECTS_ROOT (${PROJECTS_ROOT}): ${e.message}`);
+  }
+  const entry = entries.find((d) => d.name.toLowerCase() === n.toLowerCase());
+  if (!entry || !entry.isDirectory()) {
+    fail(`Project folder "${n}" was not found in ${PROJECTS_ROOT}.`);
+  }
+  const dir = path.join(PROJECTS_ROOT, entry.name);
+  const top = git(dir, ["rev-parse", "--show-toplevel"]);
+  if (top === null || !samePath(top.trim(), dir)) {
+    fail(`Project folder ${dir} is not a git repository.`);
+  }
+  return { dir, name: entry.name };
+}
+
+function configuredWorktreeLinks(projectName) {
+  if (!projectName || !fs.existsSync(PROJECTS_CONFIG)) return [];
+  try {
+    const conf = JSON.parse(fs.readFileSync(PROJECTS_CONFIG, "utf8").replace(/^\uFEFF/, ""));
+    const key = Object.keys(conf.projects ?? {}).find((k) => k.toLowerCase() === projectName.toLowerCase());
+    if (!key) return [];
+    const list = conf.projects[key]?.worktree_links;
+    if (!Array.isArray(list)) return [];
+    return list.filter((x) => typeof x === "string" && x.trim());
+  } catch {
+    return [];
+  }
+}
+
+// Finds symlinks/junctions inside the worktree created for worktree_links (from projects.json, plus any
+// git-ignored symlink/junction pointing back into the original project folder).
+function findWorktreeLinks(projectDir, worktreeDir, projectName) {
+  const found = new Map();
+  const recordIfSymlink = (relRaw, requireTargetInProject = false) => {
+    const cleaned = relRaw.trim().replace(/[\\/]+$/, "");
+    if (!cleaned || path.isAbsolute(cleaned)) return;
+    const dest = path.resolve(worktreeDir, cleaned);
+    const rel = path.relative(worktreeDir, dest);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
+    const relPosix = rel.split(path.sep).join("/");
+    if (relPosix === ".git" || relPosix.startsWith(".git/")) return;
+    let st;
+    try {
+      st = fs.lstatSync(dest);
+    } catch {
+      return;
+    }
+    if (!st.isSymbolicLink()) return;
+    if (requireTargetInProject) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync.native(dest);
+      } catch {
+        return;
+      }
+      if (!isInsideOrSame(targetReal, projectDir)) return;
+    }
+    found.set(normCase(dest), { rel: relPosix, abs: dest });
+  };
+
+  for (const raw of configuredWorktreeLinks(projectName)) {
+    recordIfSymlink(raw, false);
+  }
+
+  // Fallback scan of git-ignored entries so links are still unlinked even if projects.json changed after delegation.
+  const ignoredOut = git(worktreeDir, ["status", "--porcelain=v1", "-z", "--ignored=matching"]);
+  if (ignoredOut) {
+    for (const entry of ignoredOut.split("\0")) {
+      if (!entry.startsWith("!! ")) continue;
+      recordIfSymlink(entry.slice(3), true);
+    }
+  }
+
+  return [...found.values()].sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+// Removes only the symlink/junction entries themselves — never recurses into their targets.
+function unlinkWorktreeLinks(projectDir, worktreeDir, projectName) {
+  const links = findWorktreeLinks(projectDir, worktreeDir, projectName);
+  const unlinked = [];
+  for (const link of links) {
+    let st;
+    try {
+      st = fs.lstatSync(link.abs);
+    } catch {
+      continue;
+    }
+    if (!st.isSymbolicLink()) continue;
+    try {
+      fs.unlinkSync(link.abs);
+    } catch (e) {
+      fail(`Could not unlink worktree_links entry "${link.rel}" at ${link.abs}: ${e.message}\nRefusing to run git worktree remove while the link is still present.`);
+    }
+    let stillExists = false;
+    try {
+      fs.lstatSync(link.abs);
+      stillExists = true;
+    } catch {}
+    if (stillExists) {
+      fail(`Link "${link.rel}" still exists at ${link.abs} after unlink; refusing to run git worktree remove.`);
+    }
+    unlinked.push(link.rel);
+  }
+  return unlinked;
+}
+
+function verifyLinkedWorktree(projectDir, worktreeDir, branch, requireBranchMatch = true) {
+  if (!fs.existsSync(worktreeDir)) {
+    fail(`Worktree folder does not exist: ${worktreeDir}`);
+  }
+  const dotGit = path.join(worktreeDir, ".git");
+  let dotGitStat;
+  try {
+    dotGitStat = fs.lstatSync(dotGit);
+  } catch {
+    fail(`Folder ${worktreeDir} is not a git worktree (missing .git file).`);
+  }
+  if (!dotGitStat.isFile()) {
+    fail(`Refusing to operate on ${worktreeDir}: .git is not a linked worktree file.`);
+  }
+  const projCommon = git(projectDir, ["rev-parse", "--git-common-dir"]);
+  const wtCommon = git(worktreeDir, ["rev-parse", "--git-common-dir"]);
+  if (!projCommon || !wtCommon) {
+    fail(`Could not verify git common directory for worktree ${worktreeDir}.`);
+  }
+  if (!samePath(path.resolve(projectDir, projCommon.trim()), path.resolve(worktreeDir, wtCommon.trim()))) {
+    fail(`Worktree ${worktreeDir} does not belong to project ${projectDir}.`);
+  }
+  if (requireBranchMatch) {
+    const wtBranch = git(worktreeDir, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
+    if (wtBranch !== branch) {
+      fail(`Worktree ${worktreeDir} is on branch "${wtBranch ?? "none"}", expected "${branch}".`);
+    }
+  }
+}
+
+// Runs fn(env) against a temporary GIT_INDEX_FILE seeded from HEAD + `git add -A` so untracked files
+// are included without touching the worktree's real index or working tree.
+function withWorktreeIndex(worktreeDir, fn) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-wt-idx-"));
+  const indexFile = path.join(tmpDir, "index");
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  try {
+    const rt = gitRun(worktreeDir, ["read-tree", "HEAD"], env);
+    if (rt.status !== 0) {
+      fail(`git read-tree failed in ${worktreeDir}: ${(rt.stderr || rt.stdout || "").trim()}`);
+    }
+    const add = gitRun(worktreeDir, ["add", "-A"], env);
+    if (add.status !== 0) {
+      fail(`git add -A (temporary index) failed in ${worktreeDir}: ${(add.stderr || add.stdout || "").trim()}`);
+    }
+    return fn(env);
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+function parsePorcelainZ(out) {
+  const paths = new Set();
+  if (!out) return [];
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    const p = e.slice(3).replace(/\\/g, "/");
+    if (p) paths.add(p);
+    if (xy[0] === "R" || xy[0] === "C") {
+      const orig = parts[++i];
+      if (orig) paths.add(orig.replace(/\\/g, "/"));
+    }
+  }
+  return [...paths].sort();
+}
+
+function suggestedCommitMessage(taskId) {
+  const taskFile = path.join(BOARD, "tasks", `${taskId}.md`);
+  try {
+    const title = (header(taskFile).title ?? "").replace(/[\r\n]+/g, " ").replace(/"/g, "'").trim();
+    if (title) return `${taskId}: ${title}`;
+  } catch {}
+  return `${taskId}: integrate changes from Gemini`;
+}
+
+// ---------------------------------------------------------------- CLI parsing
+const rawArgs = process.argv.slice(2);
+const positionals = [];
+let yesFlag = false;
+for (const a of rawArgs) {
+  if (a === "--yes") yesFlag = true;
+  else if (a.startsWith("-")) usage();
+  else positionals.push(a);
+}
+if (positionals.length !== 2) usage();
+const [taskId, action] = positionals;
+if (!ID_RE.test(taskId) || !ACTIONS.has(action)) usage();
+if (yesFlag && action !== "discard") usage();
+
+const state = readState(taskId, LOGS);
+if (!state) {
+  fail(`${taskId}: no run recorded (${path.relative(WORK, stateFile(taskId, LOGS))}). Was it delegated?`);
+}
+if (!state.worktree?.branch || !state.worktree?.base) {
+  fail(`${taskId}: this task did not run in an isolated git worktree.`);
+}
+if (!state.project) {
+  fail(`${taskId}: task state has no project name.`);
+}
+if ((action === "merge" || action === "discard") && state.status === "running") {
+  fail(`${taskId}: Gemini is still marked as running. Wait until it finishes before running "${action}".`);
+}
+
+const proj = resolveProjectDir(state.project);
+const branch = state.worktree.branch;
+const base = state.worktree.base;
+const worktreeDir = path.resolve(state.worktree.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
+
+if (samePath(worktreeDir, proj.dir)) {
+  fail(`Refusing to operate: worktree path resolves to the original project folder (${proj.dir}).`);
+}
+if (!isInside(worktreeDir, WORKTREES_DIR)) {
+  fail(
+    `Refusing to operate on ${worktreeDir}: it is outside WORKTREES_DIR (${WORKTREES_DIR}). ` +
+      "Set BRIDGE_WORKTREES_DIR if this task used a different worktrees folder."
+  );
+}
+
+// ---------------------------------------------------------------- diff
+if (action === "diff") {
+  verifyLinkedWorktree(proj.dir, worktreeDir, branch, true);
+  if (git(worktreeDir, ["rev-parse", "--verify", `${base}^{commit}`]) === null) {
+    fail(`${taskId}: base commit ${base} was not found in the repository.`);
+  }
+  const { stat, patch } = withWorktreeIndex(worktreeDir, (env) => {
+    const statRes = gitRun(worktreeDir, ["diff", "--cached", "--stat", base], env);
+    if (statRes.status !== 0) {
+      fail(`git diff --stat failed: ${(statRes.stderr || statRes.stdout || "").trim()}`);
+    }
+    const patchRes = gitRun(worktreeDir, ["diff", "--cached", base], env);
+    if (patchRes.status !== 0) {
+      fail(`git diff failed: ${(patchRes.stderr || patchRes.stdout || "").trim()}`);
+    }
+    return { stat: statRes.stdout, patch: patchRes.stdout };
+  });
+
+  console.log(`${taskId} · project ${proj.name} · branch ${branch} · base ${base.slice(0, 7)}`);
+  console.log(`worktree: ${worktreeDir}`);
+  if (!stat.trim() && !patch.trim()) {
+    console.log(`\nNo changes in worktree relative to base ${base.slice(0, 7)}.`);
+  } else {
+    console.log("");
+    if (stat.trim()) console.log(stat.trimEnd());
+    if (patch.trim()) {
+      console.log("");
+      console.log(patch.trimEnd());
+    }
+  }
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------- merge
+if (action === "merge") {
+  verifyLinkedWorktree(proj.dir, worktreeDir, branch, true);
+  if (git(proj.dir, ["rev-parse", "--verify", `${base}^{commit}`]) === null) {
+    fail(`${taskId}: base commit ${base} was not found in ${proj.dir}.`);
+  }
+
+  // Pre-check 1: project HEAD must contain the worktree's base commit (before touching anything).
+  const headSha = git(proj.dir, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  if (!headSha) {
+    fail(`Cannot merge ${taskId}: ${proj.dir} has no valid HEAD commit.`);
+  }
+  const anc = gitRun(proj.dir, ["merge-base", "--is-ancestor", base, "HEAD"]);
+  if (anc.status !== 0) {
+    fail(
+      `Cannot merge ${taskId}: project HEAD (${headSha.slice(0, 7)}) does not contain the worktree base commit (${base.slice(0, 7)}).\n` +
+        "Nothing was modified in the project or worktree.\n" +
+        `Suggestion: switch ${proj.dir} to a branch that contains ${base.slice(0, 7)}, or inspect with "node tools/worktree.mjs ${taskId} diff" and cherry-pick/rebase ${branch} manually.`
+    );
+  }
+
+  // Pre-check 2: refuse if the project already has unresolved merge conflicts or an active merge.
+  const existingConflicts = (git(proj.dir, ["diff", "--name-only", "--diff-filter=U"]) ?? "").trim();
+  const mergeHeadExists = gitRun(proj.dir, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).status === 0;
+  if (existingConflicts || mergeHeadExists) {
+    fail(
+      `Cannot merge ${taskId}: ${proj.dir} already has an in-progress merge or unresolved conflicts.\n` +
+        "Nothing was modified in the project or worktree.\n" +
+        `Finish or abort the current merge in ${proj.dir} first.`
+    );
+  }
+
+  // Pre-check 3: find all files touched by the worktree relative to base (without modifying the worktree).
+  const touchedFiles = withWorktreeIndex(worktreeDir, (env) => {
+    const namesRes = gitRun(worktreeDir, ["diff", "--cached", "--no-renames", "--name-only", "-z", base], env);
+    if (namesRes.status !== 0) {
+      fail(`Could not list worktree changes: ${(namesRes.stderr || namesRes.stdout || "").trim()}`);
+    }
+    return namesRes.stdout.split("\0").filter(Boolean).map((p) => p.replace(/\\/g, "/"));
+  });
+  if (!touchedFiles.length) {
+    fail(
+      `${taskId}: no changes in worktree relative to base ${base.slice(0, 7)}; nothing to merge.\n` +
+        `To remove the empty worktree and branch, run: node tools/worktree.mjs ${taskId} discard --yes`
+    );
+  }
+
+  // Pre-check 4: reject if the project has uncommitted changes in any file touched by the branch.
+  const projectDirtyOut = git(proj.dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  if (projectDirtyOut === null) {
+    fail(`Could not check git status in ${proj.dir}.`);
+  }
+  const dirtySet = new Set(parsePorcelainZ(projectDirtyOut).map(normCase));
+  const overlap = touchedFiles.filter((f) => dirtySet.has(normCase(f)));
+  if (overlap.length) {
+    fail(
+      `Cannot merge ${taskId}: ${proj.name} (${proj.dir}) has uncommitted changes in file(s) touched by ${branch}:\n` +
+        `  ${overlap.join(", ")}\n` +
+        "Nothing was modified in the project or worktree.\n" +
+        `Suggestion: commit, stash, or revert those file(s) in ${proj.dir}, then run "node tools/worktree.mjs ${taskId} merge" again.`
+    );
+  }
+
+  // Step 1: stage all worktree changes and commit on bridge/T-NNNN.
+  const addRes = gitRun(worktreeDir, ["add", "-A"]);
+  if (addRes.status !== 0) {
+    fail(`git add -A failed in ${worktreeDir}: ${(addRes.stderr || addRes.stdout || "").trim()}`);
+  }
+  const hasStaged = gitRun(worktreeDir, ["diff", "--cached", "--quiet"]).status === 1;
+  if (hasStaged) {
+    const commitArgs = ["-c", "commit.gpgsign=false"];
+    if (!git(worktreeDir, ["config", "--get", "user.name"])?.trim()) {
+      commitArgs.push("-c", "user.name=Gemini Bridge");
+    }
+    if (!git(worktreeDir, ["config", "--get", "user.email"])?.trim()) {
+      commitArgs.push("-c", "user.email=gemini-bridge@local");
+    }
+    commitArgs.push("commit", "-m", `${taskId}: changes by Gemini, to review`);
+    const commitRes = gitRun(worktreeDir, commitArgs);
+    if (commitRes.status !== 0) {
+      fail(`git commit in worktree failed: ${(commitRes.stderr || commitRes.stdout || "").trim()}`);
+    }
+  } else {
+    const ahead = Number((git(proj.dir, ["rev-list", "--count", `${base}..${branch}`]) ?? "0").trim());
+    if (ahead === 0) {
+      fail(`${taskId}: no commits or changes to merge on ${branch}.`);
+    }
+  }
+
+  // Step 3: squash-merge bridge/T-NNNN into the project working tree (staged, not committed).
+  const mergeRes = gitRun(proj.dir, ["merge", "--squash", branch]);
+  if (mergeRes.status !== 0) {
+    const conflicts = (git(proj.dir, ["diff", "--name-only", "--diff-filter=U"]) ?? "")
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    if (conflicts.length) {
+      fail(
+        `Merge conflict while squashing ${branch} into ${proj.name} (${proj.dir}).\n` +
+          `Conflicted file(s):\n  ${conflicts.join("\n  ")}\n` +
+          `Worktree (${worktreeDir}) and branch (${branch}) were NOT removed.\n` +
+          `Resolve the conflicts in ${proj.dir}, stage them with "git add", commit, and then clean up with:\n` +
+          `  node tools/worktree.mjs ${taskId} discard --yes\n` +
+          `Or undo the merge attempt in ${proj.dir} with: git -C "${proj.dir}" reset --merge`
+      );
+    }
+    fail(
+      `git merge --squash ${branch} failed in ${proj.dir}:\n` +
+        `${(mergeRes.stderr || mergeRes.stdout || "").trim()}\n` +
+        `Worktree (${worktreeDir}) and branch (${branch}) were NOT removed.`
+    );
+  }
+
+  // Step 4: unlink worktree_links safely first, remove worktree, and delete branch.
+  const unlinked = unlinkWorktreeLinks(proj.dir, worktreeDir, proj.name);
+  let rmRes = gitRun(proj.dir, ["worktree", "remove", worktreeDir]);
+  if (rmRes.status !== 0) {
+    const remainingLinks = findWorktreeLinks(proj.dir, worktreeDir, proj.name);
+    if (remainingLinks.length) {
+      fail(
+        `Changes were staged in ${proj.dir}, but worktree_links still remain (${remainingLinks.map((l) => l.rel).join(", ")}); ` +
+          "refusing to force-remove the worktree."
+      );
+    }
+    rmRes = gitRun(proj.dir, ["worktree", "remove", "--force", worktreeDir]);
+  }
+  if (rmRes.status !== 0) {
+    fail(
+      `Changes were staged in ${proj.dir}, but could not remove worktree ${worktreeDir}: ${(rmRes.stderr || rmRes.stdout || "").trim()}\n` +
+        `Branch ${branch} was kept. Clean up manually or re-run: node tools/worktree.mjs ${taskId} discard --yes`
+    );
+  }
+
+  const brRes = gitRun(proj.dir, ["branch", "-D", branch]);
+  if (brRes.status !== 0) {
+    fail(
+      `Changes were staged in ${proj.dir} and worktree ${worktreeDir} was removed, ` +
+        `but could not delete branch ${branch}: ${(brRes.stderr || brRes.stdout || "").trim()}`
+    );
+  }
+
+  const stagedStat = (git(proj.dir, ["diff", "--cached", "--stat"]) ?? "").trimEnd();
+  const commitMsg = suggestedCommitMessage(taskId);
+  console.log(`Merged ${taskId} (squash) into ${proj.name} (${proj.dir}).`);
+  if (unlinked.length) {
+    console.log(`Unlinked worktree_links safely (originals untouched): ${unlinked.join(", ")}.`);
+  }
+  console.log(`Removed worktree ${worktreeDir} and deleted branch ${branch}.`);
+  console.log("\nStaged changes:");
+  console.log(stagedStat || "(none)");
+  console.log("\nSuggested commit command:");
+  console.log(`  git -C "${proj.dir}" commit -m "${commitMsg}"`);
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------- discard
+if (action === "discard") {
+  const dirExists = fs.existsSync(worktreeDir);
+  const branchExists = gitRun(proj.dir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
+  if (!dirExists && !branchExists) {
+    fail(`Nothing to discard for ${taskId}: worktree (${worktreeDir}) and branch (${branch}) do not exist.`);
+  }
+  if (dirExists) {
+    verifyLinkedWorktree(proj.dir, worktreeDir, branch, false);
+  }
+
+  const links = dirExists ? findWorktreeLinks(proj.dir, worktreeDir, proj.name) : [];
+  const dirtyCount = dirExists ? parsePorcelainZ(git(worktreeDir, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).length : 0;
+
+  if (!yesFlag) {
+    console.log(`Dry run — nothing was removed for ${taskId} (${proj.name}).`);
+    if (links.length) {
+      console.log(`  Would unlink worktree_links (originals in ${proj.dir} untouched): ${links.map((l) => l.rel).join(", ")}`);
+    }
+    if (dirExists) {
+      console.log(`  Would remove worktree: ${worktreeDir}${dirtyCount ? ` (${dirtyCount} uncommitted change(s))` : ""}`);
+    }
+    if (branchExists) {
+      console.log(`  Would delete branch: ${branch}`);
+    }
+    console.log("\nRe-run with --yes to confirm:");
+    console.log(`  node tools/worktree.mjs ${taskId} discard --yes`);
+    process.exit(0);
+  }
+
+  let unlinked = [];
+  if (dirExists) {
+    unlinked = unlinkWorktreeLinks(proj.dir, worktreeDir, proj.name);
+    const remainingLinks = findWorktreeLinks(proj.dir, worktreeDir, proj.name);
+    if (remainingLinks.length) {
+      fail(`Refusing to remove worktree: worktree_links still present (${remainingLinks.map((l) => l.rel).join(", ")}).`);
+    }
+    const rmRes = gitRun(proj.dir, ["worktree", "remove", "--force", worktreeDir]);
+    if (rmRes.status !== 0) {
+      fail(`Could not remove worktree ${worktreeDir}: ${(rmRes.stderr || rmRes.stdout || "").trim()}`);
+    }
+  } else {
+    gitRun(proj.dir, ["worktree", "prune"]);
+  }
+
+  if (branchExists) {
+    const brRes = gitRun(proj.dir, ["branch", "-D", branch]);
+    if (brRes.status !== 0) {
+      fail(`Could not delete branch ${branch}: ${(brRes.stderr || brRes.stdout || "").trim()}`);
+    }
+  }
+
+  console.log(`Discarded ${taskId} (${proj.name}).`);
+  if (unlinked.length) {
+    console.log(`Unlinked worktree_links safely (originals untouched): ${unlinked.join(", ")}.`);
+  }
+  if (dirExists) console.log(`Removed worktree: ${worktreeDir}`);
+  if (branchExists) console.log(`Deleted branch: ${branch}`);
+  process.exit(0);
+}

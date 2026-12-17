@@ -72,6 +72,10 @@ The bridge validates `project:` (only the name of a folder that exists in the pr
 the bridge's own folder) and also watches the project's `.git/hooks` and `.git/config`: if they change during the task,
 `gemini_status` shows an alert.
 
+A project task may also set `isolation: worktree` in its header (or inherit it from `config/projects.json`, overridden
+with `isolation: none`) so Gemini works in an isolated git worktree on branch `bridge/T-NNNN` without touching the
+original project folder. The reviewer inspects, squash-merges or discards it with `tools/worktree.mjs`.
+
 **Files that may be touched.** The executor writes only what "Deliverables" and "Limits" say (plus its result). If the
 task header has `do_not_touch: path, path`, those paths are **not edited in any way** (neither with tools nor with
 commands): the planner is changing them in parallel. If the task cannot be done without touching them, the executor
