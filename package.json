@@ -14,6 +14,8 @@
     "test:cycle": "node tools/cycle-test.mjs",
     "test:setup": "node tools/setup-test.mjs",
     "board": "node tools/board.mjs",
+    "board:check": "node tools/board.mjs --check",
+    "new-task": "node tools/new-task.mjs",
     "watch": "node tools/watch.mjs"
   },
   "keywords": [

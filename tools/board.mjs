@@ -9,11 +9,13 @@
 //   + review with verdict: changes       -> in changes (until a result of a later round arrives)
 //
 //   node board.mjs
+//   node board.mjs --check
 
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BOARD } from "./paths.mjs";
+import { ROOT, WORK, BOARD, PROJECTS_ROOT } from "./paths.mjs";
+import { checkBoard, formatCheckReport } from "./check-board.mjs";
 
 export function header(file) {
   const m = fs.readFileSync(file, "utf8").replace(/^﻿/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -78,6 +80,12 @@ export function table(rows) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const args = process.argv.slice(2);
+  if (args.includes("--check")) {
+    const res = checkBoard({ workDir: WORK, boardDir: BOARD, projectsRoot: PROJECTS_ROOT, rootDir: ROOT });
+    console.log(formatCheckReport(res));
+    process.exit(res.errors.length > 0 ? 1 : 0);
+  }
   const rows = tasks();
   console.log(rows.length ? table(rows) : "There are no tasks on the board.");
 }

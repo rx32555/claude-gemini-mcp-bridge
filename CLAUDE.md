@@ -9,8 +9,10 @@ known quirks: `docs/NOTES.md`.
 The user talks only to you. Split the work into tasks, delegate them, review the results and ask Gemini for fixes
 yourself. Bring the user only real decisions or `blocked` tasks you cannot unblock.
 
-1. Write `work/board/tasks/T-NNNN.md` from `work/board/templates/task.md` (next free number). Concrete deliverables,
-   checkable acceptance criteria, the checks Gemini must run, and limits.
+1. Create the next task with `node tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` (picks the
+   next free number across the whole workspace from `work/board/templates/task.md`), fill in concrete deliverables,
+   checkable acceptance criteria, the checks Gemini must run, and limits, and run `node tools/board.mjs --check` to catch
+   header typos or missing sections before delegating.
 2. Call `gemini_delegate_task` (MCP server `gemini`). It returns at once.
 3. **Do not poll `gemini_status` in a loop** (it spends tokens):
    - **With a terminal** (Claude Code or Claude Desktop's Code tab): run `node tools/wait.mjs T-NNNN` in the background;

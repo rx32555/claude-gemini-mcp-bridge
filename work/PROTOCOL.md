@@ -31,7 +31,9 @@ board/
 
 ## Life of a task
 
-1. **Plan**: the planner creates `board/tasks/T-NNNN.md` (next free number) from `templates/task.md`.
+1. **Plan**: the planner creates `board/tasks/T-NNNN.md` (next free number, e.g. with `node tools/new-task.mjs`) from
+   `templates/task.md`, and can run `node tools/board.mjs --check` to catch header typos, invalid values or missing
+   `## Deliverables` (the bridge also runs the same check on delegation).
 2. **Delegate**: the planner calls `gemini_delegate_task(T-NNNN)`. It returns at once; Gemini works in the background.
 3. **Execute**: the executor does the work and creates `board/results/T-NNNN.md` from `templates/result.md`, with
    `status: done` or `status: blocked`.

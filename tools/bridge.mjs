@@ -35,6 +35,7 @@ import {
   resultState,
   stateFile,
 } from "./outcome.mjs";
+import { checkTaskForDelegation, resolveProject as resolveProjectShared } from "./check-board.mjs";
 
 const MODE = process.argv[2];
 const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
@@ -96,23 +97,7 @@ function validateTask(task_id) {
 // Project name -> { dir, name }. Empty = work/. Otherwise it must be a folder that exists directly in PROJECTS_ROOT:
 // no separators, no "..", no links, and not the bridge's own folder.
 function resolveProject(name) {
-  const n = (name ?? "").trim();
-  if (!n) return { dir: WORK, name: null };
-  if (/[\\/:]/.test(n) || n.includes("..") || n === ".")
-    return { error: `Invalid project: "${n}". It must be just the name of a folder in ${PROJECTS_ROOT} (no paths, no "..").` };
-  const candidate = path.join(PROJECTS_ROOT, n).toLowerCase();
-  const holds = (inner) => inner.toLowerCase() === candidate || inner.toLowerCase().startsWith(candidate + path.sep);
-  if (holds(ROOT) || holds(WORK))
-    return { error: `Invalid project: "${n}" holds the bridge or its workspace. To work there, leave project: empty (Gemini uses the workspace).` };
-  let entry;
-  try {
-    entry = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true }).find((d) => d.name.toLowerCase() === n.toLowerCase());
-  } catch (e) {
-    return { error: `Could not read ${PROJECTS_ROOT}: ${e.message}` };
-  }
-  if (!entry) return { error: `Invalid project: there is no folder "${n}" in ${PROJECTS_ROOT}.` };
-  if (!entry.isDirectory()) return { error: `Invalid project: "${n}" is not a folder (links and files are not accepted).` };
-  return { dir: path.join(PROJECTS_ROOT, entry.name), name: entry.name };
+  return resolveProjectShared(name, { workDir: WORK, projectsRoot: PROJECTS_ROOT, rootDir: ROOT });
 }
 
 // A task's project: the `project:` in its header. The tool parameter, if given, must match it.
@@ -958,9 +943,15 @@ function registerGemini(server) {
       if (g) return g;
       const invalid = validateTask(task_id);
       if (invalid) return fail(invalid);
+      const taskFile = boardPath("tasks", `${task_id}.md`);
+      const taskCheck = checkTaskForDelegation(taskFile, { workDir: WORK, projectsRoot: PROJECTS_ROOT, rootDir: ROOT });
+      if (taskCheck.blocking.length) {
+        const details = taskCheck.blocking.map((i) => `${i.message}`).join("; ");
+        return fail(`${task_id}: blocked before launching agy — ${details}. Fix the task header and delegate again.`);
+      }
       const proj = taskProject(task_id, project);
       if (proj.error) return fail(proj.error);
-      const taskHdr = header(boardPath("tasks", `${task_id}.md`));
+      const taskHdr = header(taskFile);
       const effortSource = effort?.trim() ? "this call" : "the task header";
       const chosen = modelFor(effort?.trim() ? effort : taskHdr.effort);
       if (chosen.error) return fail(`${task_id}: ${chosen.error} (effort from ${effortSource})`);
@@ -1103,6 +1094,7 @@ function registerGemini(server) {
             : `Note: ${task_id} has no \`effort:\` in its header, so it runs on ${model || "agy's default model"} as configured. ` +
               "Set effort: low, medium, high or xhigh in the task (see this tool's description) to match the cost to the task.\n") +
           environment.warnings.map((w) => `Note: ${w}\n`).join("") +
+          taskCheck.notes.map((n) => `Note: ${task_id} [${n.field}]: ${n.message}.\n`).join("") +
           (roundError
             ? `Note: the round could not be saved in board/rounds/ (${roundError}).\n`
             : `This round's note is in board/rounds/${task_id}.notes.md${saved ? `; the previous result, in ${saved}` : ""}.\n`) +

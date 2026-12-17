@@ -72,7 +72,8 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 |---|---|
 | `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
 | `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal: shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
-| `tools/board.mjs` | Table with the status of every task. |
+| `tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` | Creates `board/tasks/T-NNNN.md` from `board/templates/task.md` with the next free number across the workspace (never overwrites). |
+| `tools/board.mjs [--check]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers). |
 | `tools/worktree.mjs T-NNNN <diff\|merge\|discard> [--yes]` | Inspect (`diff`, including untracked files), squash-merge into the project (`merge`, staged for Claude to commit), or discard (`discard --yes`) the git worktree of an isolated task. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
