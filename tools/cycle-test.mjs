@@ -324,7 +324,7 @@ try {
   client = await openGemini();
 
   // 1. Task in work/ with effort: medium in header + wait.mjs exit 0 and model: line
-  await runCheck("[1/13] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
+  await runCheck("[1/14] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0001.md"),
       makeTask({
@@ -365,7 +365,7 @@ try {
   });
 
   // 2. Call effort overrides header; invalid effort and level-less AGY_MODEL fail without launching fake-agy
-  await runCheck("[2/13] call effort override, invalid effort, and AGY_MODEL without level", async () => {
+  await runCheck("[2/14] call effort override, invalid effort, and AGY_MODEL without level", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0002.md"),
       makeTask({
@@ -409,7 +409,7 @@ try {
   });
 
   // 3. Files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)
-  await runCheck("[3/13] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
+  await runCheck("[3/14] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0003.md"),
       makeTask({
@@ -450,7 +450,7 @@ try {
   });
 
   // 4. Rounds: review with verdict: changes + note -> round 2, r1.result.md & notes.md saved
-  await runCheck("[4/13] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
+  await runCheck("[4/14] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "reviews", "T-0001.md"),
       makeReview({ id: "T-0001", round: 1, verdict: "changes", notes: "Update greeting to round 2." }),
@@ -485,7 +485,7 @@ try {
   });
 
   // 5. Project task: cwd in sibling project, result on central board, projects.json env, per-project lock
-  await runCheck("[5/13] project task: cwd, central result, projects.json env, and per-project lock", async () => {
+  await runCheck("[5/14] project task: cwd, central result, projects.json env, and per-project lock", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0004.md"),
       makeTask({
@@ -538,7 +538,7 @@ try {
   });
 
   // 6. Integrity check: modifying workspace PROTOCOL.md triggers ALERT
-  await runCheck("[6/13] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
+  await runCheck("[6/14] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
     const protocolPath = path.join(tmpWork, "PROTOCOL.md");
     const originalProtocol = fs.readFileSync(protocolPath, "utf8");
     fs.writeFileSync(
@@ -571,7 +571,7 @@ try {
   });
 
   // 7. Nonexistent model -> status: failed with agy's error
-  await runCheck("[7/13] nonexistent model fails with agy error", async () => {
+  await runCheck("[7/14] nonexistent model fails with agy error", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0007.md"),
       makeTask({
@@ -599,7 +599,7 @@ try {
   });
 
   // 8. board.mjs shows all expected derived statuses
-  await runCheck("[8/13] board.mjs derives expected task statuses", async () => {
+  await runCheck("[8/14] board.mjs derives expected task statuses", async () => {
     // T-0001: review r1 changes + result r2 done -> to review
     // T-0002: add review r1 approved -> closed
     fs.writeFileSync(path.join(tmpBoard, "reviews", "T-0002.md"), makeReview({ id: "T-0002", round: 1, verdict: "approved" }), "utf8");
@@ -629,7 +629,7 @@ try {
   });
 
   // 9. Local bridge.mjs wins over poisoned mcp-servers.json, and sentinel AGY_PATH in env/config is never launched
-  await runCheck("[9/13] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
+  await runCheck("[9/14] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
     const sentinelBridgeHit = path.join(tmpBase, "sentinel-bridge.hit");
     const sentinelAgyHit = path.join(tmpBase, "sentinel-agy.hit");
     const sentinelBridge = path.join(tmpBase, "sentinel-bridge.mjs");
@@ -733,7 +733,7 @@ try {
   });
 
   // 10. Unresolved BRIDGE_WORK_DIR (Windows 8.3 short path, macOS /var, or symlink) gives clean changed paths without .. or board/logs/
-  await runCheck("[10/13] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
+  await runCheck("[10/14] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
     const alias = unresolvedWorkAlias(rawTmpWork, tmpWork, path.join(tmpBase, "work-link"));
     if (!alias) return "skipped — no unresolved path alias available on this system";
 
@@ -778,7 +778,7 @@ try {
   });
 
   // 11. gemini_wait: short timeout -> still running (<= seconds + 2 s), second call -> final outcome with model: (across instances)
-  await runCheck("[11/13] gemini_wait: short wait -> still running (<= seconds+2s), next call -> final report with model:", async () => {
+  await runCheck("[11/14] gemini_wait: short wait -> still running (<= seconds+2s), next call -> final report with model:", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0011.md"),
       makeTask({
@@ -834,7 +834,7 @@ try {
   });
 
   // 12. gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped to 5-50
-  await runCheck("[12/13] gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped", async () => {
+  await runCheck("[12/14] gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped", async () => {
     assert.equal(clampWaitSeconds(undefined), 50);
     assert.equal(clampWaitSeconds(null), 50);
     assert.equal(clampWaitSeconds(1), 5);
@@ -897,7 +897,7 @@ try {
   });
 
   // 13. Fixed-state parity: wait.mjs, gemini_status, and gemini_wait match pre-refactor baseline (and gemini_wait ignores BRIDGE_DEPTH=1)
-  await runCheck("[13/13] fixed-state parity for wait.mjs, gemini_status, and gemini_wait (incl. BRIDGE_DEPTH=1)", async () => {
+  await runCheck("[13/14] fixed-state parity for wait.mjs, gemini_status, and gemini_wait (incl. BRIDGE_DEPTH=1)", async () => {
     const fixedState = {
       task_id: "T-0099",
       started: "2026-01-01T10:00:00.000Z",
@@ -980,10 +980,174 @@ try {
     }
     return "exact match for wait.mjs, gemini_status, and gemini_wait";
   });
+
+  // 14. Live narration: text_delta lines (💬) in order, truncation, no-text parity, AGY_NARRATE=0, and no new agy flags
+  await runCheck("[14/14] live narration: 💬 lines in order, truncation, no-text parity, and AGY_NARRATE=0", async () => {
+    const allowedFlags = new Set(["-p", "--output-format", "--print-timeout", "--mode", "--dangerously-skip-permissions", "--sandbox", "--model"]);
+    const extractFlags = (args) => {
+      const flags = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i].startsWith("-")) {
+          flags.push(args[i]);
+          if (["-p", "--output-format", "--print-timeout", "--mode", "--model"].includes(args[i])) i++;
+        }
+      }
+      return flags;
+    };
+
+    const longFinal =
+      "Final summary: " +
+      "verified every deliverable and checked all edge cases across the entire test suite ".repeat(6).trim();
+    assert.ok(longFinal.length > 350, "longFinal test fixture must exceed 300 chars");
+
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0013.md"),
+      makeTask({
+        id: "T-0013",
+        title: "Live narration with messages",
+        deliverables: ["projects/demo/t13.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      messages: [
+        "Creating the deliverable\n   with   collapsed whitespace.",
+        "Writing the task result to the board.",
+        "Running a quick version check before finishing.",
+        longFinal,
+      ],
+      writes: [
+        { path: "projects/demo/t13.txt", content: "narrated\n" },
+        { path: "board/results/T-0013.md", content: makeResult({ id: "T-0013", round: 1, status: "done" }) },
+      ],
+      commands: ["node --version"],
+    });
+
+    const del13 = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0013" } });
+    assert.equal(del13.isError, undefined, `T-0013 delegation failed: ${del13.content[0]?.text}`);
+    assert.match(del13.content[0]?.text ?? "", /narration on/i, `delegation notice should report narration on:\n${del13.content[0]?.text}`);
+
+    const { state: state13 } = await waitForTask(client, "T-0013");
+    assert.equal(state13.status, "finished", `expected T-0013 finished, got ${state13.status}`);
+
+    const log13 = readFakeLog().at(-1);
+    const prompt13 = flagValue(log13.args, "-p") ?? "";
+    assert.match(prompt13, /Before each group of actions/i, "default prompt must include narration instruction");
+    const flags13 = extractFlags(log13.args);
+    for (const f of flags13) assert.ok(allowedFlags.has(f), `unexpected agy flag: ${f}`);
+
+    // Also verify project prompt (T-0004) got the narration instruction by default.
+    const t4Log = readFakeLog().find((e) => (flagValue(e.args, "-p") ?? "").includes("T-0004.md"));
+    assert.ok(t4Log, "expected T-0004 entry in FAKE_AGY_LOG");
+    assert.match(flagValue(t4Log.args, "-p") ?? "", /Before each group of actions/i, "project prompt must include narration instruction by default");
+
+    const live13 = fs.readFileSync(path.join(tmpLogs, "T-0013.live.txt"), "utf8").trimEnd().split(/\r?\n/);
+    const idxMsg0 = live13.findIndex((l) => l.includes("💬 Creating the deliverable with collapsed whitespace."));
+    const idxWrite0 = live13.findIndex((l) => l.includes("> write_file") && l.includes("t13.txt"));
+    const idxMsg1 = live13.findIndex((l) => l.includes("💬 Writing the task result to the board."));
+    const idxWrite1 = live13.findIndex((l) => l.includes("> write_file") && l.includes("T-0013.md"));
+    const idxMsg2 = live13.findIndex((l) => l.includes("💬 Running a quick version check before finishing."));
+    const idxCmd0 = live13.findIndex((l) => l.includes("> run_command node --version"));
+    const idxMsg3 = live13.findIndex((l) => l.includes("💬 Final summary:"));
+
+    assert.ok(idxMsg0 > 0, `first 💬 line missing in:\n${live13.join("\n")}`);
+    assert.ok(idxMsg0 < idxWrite0, "msg0 must appear before first write_file");
+    assert.ok(idxWrite0 < idxMsg1, "msg1 must appear after first write_file");
+    assert.ok(idxMsg1 < idxWrite1, "msg1 must appear before result write_file");
+    assert.ok(idxWrite1 < idxMsg2, "msg2 must appear after result write_file");
+    assert.ok(idxMsg2 < idxCmd0, "msg2 must appear before run_command");
+    assert.ok(idxCmd0 < idxMsg3, "final 💬 line must appear after run_command");
+
+    // Each 💬 line is immediately followed by its "· thought N s" line.
+    for (const i of [idxMsg0, idxMsg1, idxMsg2, idxMsg3]) {
+      assert.match(live13[i + 1] ?? "", /· thought \d+ s$/, `expected thought line after 💬 at index ${i}:\n${live13.join("\n")}`);
+    }
+
+    // Long message must be truncated to <= 300 characters ending with "…".
+    const finalShown = live13[idxMsg3].split("💬 ")[1] ?? "";
+    assert.ok(finalShown.endsWith("…"), `long message should end with ellipsis: "${finalShown}"`);
+    assert.ok(finalShown.length <= 300, `long message exceeded 300 chars (${finalShown.length})`);
+
+    // Subcheck B: AGY_NARRATE=0 omits prompt instruction, and a run without messages matches exact pre-change live format.
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0014.md"),
+      makeTask({
+        id: "T-0014",
+        title: "No narration and no messages",
+        deliverables: ["projects/demo/t14.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/t14.txt", content: "quiet\n" },
+        { path: "board/results/T-0014.md", content: makeResult({ id: "T-0014", round: 1, status: "done" }) },
+      ],
+    });
+
+    const noNarrateClient = await openGemini({ AGY_NARRATE: "0" });
+    try {
+      const del14 = await noNarrateClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0014" } });
+      assert.equal(del14.isError, undefined, `T-0014 delegation failed: ${del14.content[0]?.text}`);
+      assert.match(del14.content[0]?.text ?? "", /narration off/i, `delegation notice should report narration off:\n${del14.content[0]?.text}`);
+
+      const { state: state14 } = await waitForTask(noNarrateClient, "T-0014");
+      assert.equal(state14.status, "finished", `expected T-0014 finished, got ${state14.status}`);
+
+      const log14 = readFakeLog().at(-1);
+      const prompt14 = flagValue(log14.args, "-p") ?? "";
+      assert.doesNotMatch(prompt14, /Before each group of actions/i, "AGY_NARRATE=0 prompt must not include narration instruction");
+
+      const live14 = fs.readFileSync(path.join(tmpLogs, "T-0014.live.txt"), "utf8").trimEnd().split(/\r?\n/);
+      assert.ok(live14.every((l) => !l.includes("💬")), `run without messages must not emit 💬 lines:\n${live14.join("\n")}`);
+      const normalizeLive = (lines) =>
+        lines.map((l, i) =>
+          i === 0
+            ? l.replace(/started .*$/, "started <TS>")
+            : l.replace(/^\d{1,2}:\d{2}:\d{2}/, "<CLK>").replace(/thought \d+ s$/, "thought <N> s")
+        );
+      const expectedNoText = [
+        "Gemini · T-0014 · round 1 · work/ · gemini-4-neon-xhigh · started <TS>",
+        `<CLK>  > write_file ${path.join(tmpWork, "projects", "demo", "t14.txt")}`,
+        "<CLK>    done (0.1 s)",
+        `<CLK>  > write_file ${path.join(tmpWork, "board", "results", "T-0014.md")}`,
+        "<CLK>    done (0.1 s)",
+        "<CLK>  · thought <N> s",
+        "<CLK>  ■ END: finished · result on board: yes · integrity: ok · files: 2",
+      ];
+      assert.deepEqual(normalizeLive(live14), expectedNoText, "no-text live file drifted from pre-change format");
+
+      // Subcheck C: even with AGY_NARRATE=0, spontaneous text_delta from agy is still shown in the live view.
+      fs.writeFileSync(
+        path.join(tmpBoard, "tasks", "T-0015.md"),
+        makeTask({
+          id: "T-0015",
+          title: "Spontaneous text with AGY_NARRATE=0",
+          deliverables: ["projects/demo/t15.txt"],
+        }),
+        "utf8"
+      );
+      writeScenario({
+        messages: ["Spontaneous note from Gemini."],
+        writes: [
+          { path: "projects/demo/t15.txt", content: "spontaneous\n" },
+          { path: "board/results/T-0015.md", content: makeResult({ id: "T-0015", round: 1, status: "done" }) },
+        ],
+      });
+      const del15 = await noNarrateClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0015" } });
+      assert.equal(del15.isError, undefined, `T-0015 delegation failed: ${del15.content[0]?.text}`);
+      await waitForTask(noNarrateClient, "T-0015");
+      const live15 = fs.readFileSync(path.join(tmpLogs, "T-0015.live.txt"), "utf8");
+      assert.match(live15, /💬 Spontaneous note from Gemini\./, `live view should still show spontaneous text when AGY_NARRATE=0:\n${live15}`);
+    } finally {
+      await noNarrateClient.close().catch(() => {});
+    }
+    return "4 💬 lines in order, truncated to <=300, no-text parity verified, AGY_NARRATE=0 tested";
+  });
 } finally {
   await client?.close().catch(() => {});
   await removeDirWithRetry(tmpBase);
 }
 
-console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 13 cycle tests passed.");
+console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 14 cycle tests passed.");
 process.exit(failures ? 1 : 0);

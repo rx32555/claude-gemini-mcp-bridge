@@ -69,7 +69,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | Script | What it does |
 |---|---|
 | `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
-| `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal. |
+| `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal: shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/board.mjs` | Table with the status of every task. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
@@ -113,6 +113,7 @@ optional):
 | `AGY_MINUTES` | `20` | Time limit per task |
 | `AGY_MODEL` | agy's default | Model passed with `--model`. To let tasks choose their reasoning effort, use one whose name ends in its level (e.g. `gemini-4-neon-high`) |
 | `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
+| `AGY_NARRATE` | `1` (on) | `1` asks Gemini to narrate in 1–2 sentences before each group of actions (shown as `💬` in the live view); `0` omits that prompt instruction to save output tokens |
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |

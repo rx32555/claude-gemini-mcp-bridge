@@ -11,7 +11,7 @@
 //
 // Environment variables:
 //   FAKE_AGY_SCENARIO  Optional path to a JSON file describing what this run should do:
-//                      { writes, commands, events, delayMs, status, response, error, usage, exitCode,
+//                      { writes, commands, messages, events, delayMs, status, response, error, usage, exitCode,
 //                        denied_actions, stderr, logEnv }
 //   FAKE_AGY_LOG       Optional path to an NDJSON file where each invocation appends { ts, args, cwd, env }.
 
@@ -87,6 +87,15 @@ function parseFlags(args) {
 
 function emitLine(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+function splitChunks(text) {
+  const s = String(text ?? "");
+  if (!s) return [];
+  const size = s.length < 32 ? Math.max(1, Math.ceil(s.length / 2)) : 16;
+  const out = [];
+  for (let i = 0; i < s.length; i += size) out.push(s.slice(i, i + size));
+  return out;
 }
 
 function sleep(ms) {
@@ -178,6 +187,43 @@ if (delayMs > 0) await sleep(delayMs);
 
 let stepIndex = 1;
 
+const messages = Array.isArray(scenario.messages) ? scenario.messages : [];
+let messageCursor = 0;
+
+function emitAgentResponse(raw, { duration = 1.2, usageObj = null } = {}) {
+  const entry = typeof raw === "string" ? { text: raw } : (raw ?? {});
+  const text = entry.text ?? "";
+  for (const chunk of splitChunks(text)) {
+    emitLine({
+      event: "step_update",
+      step_update: {
+        conversation_id: conversationId,
+        step_index: stepIndex,
+        state: "ACTIVE",
+        step_type: "agent_response",
+        text_delta: chunk,
+      },
+    });
+  }
+  emitLine({
+    event: "step_update",
+    step_update: {
+      conversation_id: conversationId,
+      step_index: stepIndex,
+      state: "DONE",
+      step_type: "agent_response",
+      duration_seconds: entry.duration_seconds ?? duration,
+      ...(usageObj ? { usage: usageObj } : {}),
+    },
+  });
+  stepIndex++;
+}
+
+function emitNextMessage() {
+  if (opts.outputFormat !== "stream-json" || messageCursor >= messages.length) return;
+  emitAgentResponse(messages[messageCursor++]);
+}
+
 // Scenario writes: relative to cwd or absolute, reported as write_file steps.
 for (const entry of Array.isArray(scenario.writes) ? scenario.writes : []) {
   const absPath = path.resolve(cwd, entry.path);
@@ -186,6 +232,7 @@ for (const entry of Array.isArray(scenario.writes) ? scenario.writes : []) {
   else fs.writeFileSync(absPath, entry.content ?? "", "utf8");
 
   if (entry.report !== false && opts.outputFormat === "stream-json") {
+    emitNextMessage();
     const toolName = entry.tool || "write_file";
     emitLine({
       event: "step_update",
@@ -218,6 +265,7 @@ for (const entry of Array.isArray(scenario.writes) ? scenario.writes : []) {
 for (const raw of Array.isArray(scenario.commands) ? scenario.commands : []) {
   const entry = typeof raw === "string" ? { command: raw } : raw;
   if (entry.report !== false && opts.outputFormat === "stream-json") {
+    emitNextMessage();
     const cmd = entry.command ?? "";
     emitLine({
       event: "step_update",
@@ -260,17 +308,24 @@ const durationSeconds = Math.max(0.01, (Date.now() - startedAt) / 1000);
 const usage = scenario.usage !== undefined ? scenario.usage : (status === "SUCCESS" ? DEFAULT_USAGE : null);
 
 if (opts.outputFormat === "stream-json") {
-  emitLine({
-    event: "step_update",
-    step_update: {
-      conversation_id: conversationId,
-      step_index: stepIndex,
-      state: "DONE",
-      step_type: "agent_response",
-      duration_seconds: durationSeconds,
-      ...(usage ? { usage } : {}),
-    },
-  });
+  while (messageCursor < messages.length - 1) {
+    emitAgentResponse(messages[messageCursor++]);
+  }
+  if (messageCursor < messages.length) {
+    emitAgentResponse(messages[messageCursor++], { duration: durationSeconds, usageObj: usage });
+  } else {
+    emitLine({
+      event: "step_update",
+      step_update: {
+        conversation_id: conversationId,
+        step_index: stepIndex,
+        state: "DONE",
+        step_type: "agent_response",
+        duration_seconds: durationSeconds,
+        ...(usage ? { usage } : {}),
+      },
+    });
+  }
 }
 
 if (scenario.stderr) process.stderr.write(String(scenario.stderr));

@@ -56,6 +56,8 @@ const AGY_MODE = process.env.AGY_MODE ?? "accept-edits"; // "", accept-edits, au
 const AGY_MINUTES = Number(process.env.AGY_MINUTES ?? 20);
 // "1": in delegated tasks Gemini runs commands without asking (--dangerously-skip-permissions). Read the README first.
 const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS === "1";
+// "1" (default): ask Gemini to narrate what it is about to do before each group of actions; "0" turns it off.
+const AGY_NARRATE = process.env.AGY_NARRATE !== "0";
 const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
 
 function firstExisting(candidates, fallback) {
@@ -255,24 +257,31 @@ function run(exe, args, { minutes, label, cwd, live, envExtra }) {
     }, minutes * 60 * 1000);
     // live: besides saving everything at the end, each stream-json event is summarized in that file as it arrives.
     let pending = "";
+    const formatLive = createLiveFormatter();
+    const flushLive = (lines) => {
+      const readable = [];
+      for (const l of lines) {
+        try {
+          readable.push(...formatLive(JSON.parse(l)));
+        } catch {}
+      }
+      if (readable.length) try { fs.appendFileSync(live, readable.join("\n") + "\n", "utf8"); } catch {}
+    };
     child.stdout.on("data", (d) => {
       stdout += d;
       if (!live) return;
       pending += d;
       const lines = pending.split(/\r?\n/);
       pending = lines.pop();
-      const readable = [];
-      for (const l of lines) {
-        try {
-          const t = liveLine(JSON.parse(l));
-          if (t) readable.push(t);
-        } catch {}
-      }
-      if (readable.length) try { fs.appendFileSync(live, readable.join("\n") + "\n", "utf8"); } catch {}
+      flushLive(lines);
     });
     child.stderr.on("data", (d) => (stderr += d));
     const finish = (code, spawnErr) => {
       clearTimeout(timer);
+      if (live && pending.trim()) {
+        flushLive([pending]);
+        pending = "";
+      }
       if (spawnErr) stderr += `\n${spawnErr}`;
       const ended = new Date();
       fs.mkdirSync(LOGS, { recursive: true });
@@ -336,18 +345,43 @@ function stepSummary(su, max) {
   return `${su.tool_name} ${mainParameter(su.tool_info, max)}${dur}${err}`;
 }
 
-// Readable live line for an agy stream-json event (or null if it is not shown).
-function liveLine(e) {
-  const su = e?.step_update;
-  if (e?.event !== "step_update" || !su) return null;
-  const t = clock();
-  if (su.step_type === "tool" && su.state === "ACTIVE")
-    return `${t}  > ${su.tool_name} ${mainParameter(su.tool_info, 200).split(PROJECTS_ROOT + path.sep).join("")}`;
-  if (su.step_type === "tool" && su.state === "DONE") return `${t}    done${su.duration_seconds != null ? ` (${Number(su.duration_seconds).toFixed(1)} s)` : ""}`;
-  if (su.step_type === "tool" && su.state === "ERROR") return `${t}    ERROR: ${su.tool_info?.error?.message ?? "no detail"}`;
-  if (su.step_type === "agent_response" && su.state === "DONE" && su.duration_seconds != null)
-    return `${t}  · thought ${Number(su.duration_seconds).toFixed(0)} s`;
-  return null;
+const MAX_LIVE_TEXT = 300;
+
+// Stateful live formatter for one agy stream-json run: returns 0+ readable lines per event.
+// Accumulates agent_response text_delta chunks by step_index and emits a 💬 line when the step finishes (DONE).
+function createLiveFormatter() {
+  const textByStep = new Map();
+  return (e) => {
+    const su = e?.step_update;
+    if (e?.event !== "step_update" || !su) return [];
+    const t = clock();
+    if (su.step_type === "tool" && su.state === "ACTIVE")
+      return [`${t}  > ${su.tool_name} ${mainParameter(su.tool_info, 200).split(PROJECTS_ROOT + path.sep).join("")}`];
+    if (su.step_type === "tool" && su.state === "DONE")
+      return [`${t}    done${su.duration_seconds != null ? ` (${Number(su.duration_seconds).toFixed(1)} s)` : ""}`];
+    if (su.step_type === "tool" && su.state === "ERROR")
+      return [`${t}    ERROR: ${su.tool_info?.error?.message ?? "no detail"}`];
+    if (su.step_type === "agent_response") {
+      const idx = su.step_index;
+      if (typeof su.text_delta === "string" && su.text_delta && idx != null) {
+        textByStep.set(idx, (textByStep.get(idx) ?? "") + su.text_delta);
+      }
+      if (su.state === "DONE") {
+        const lines = [];
+        const raw = idx != null ? textByStep.get(idx) : "";
+        if (idx != null) textByStep.delete(idx);
+        const collapsed = (raw ?? "").replace(/\s+/g, " ").trim();
+        if (collapsed) {
+          const shown = collapsed.length > MAX_LIVE_TEXT ? collapsed.slice(0, MAX_LIVE_TEXT - 1).trimEnd() + "…" : collapsed;
+          lines.push(`${t}  💬 ${shown}`);
+        }
+        if (su.duration_seconds != null) lines.push(`${t}  · thought ${Number(su.duration_seconds).toFixed(0)} s`);
+        return lines;
+      }
+      if (su.state === "ERROR" && idx != null) textByStep.delete(idx);
+    }
+    return [];
+  };
 }
 
 function tryJSON(s) {
@@ -399,6 +433,11 @@ const COMMAND_RULES =
   "do not use the network unless the task asks for it; never run claude or agy; never touch the bridge's tools/, .agents/ or config/. " +
   "Test what you build and record in the result the commands you ran and their output.";
 
+const NARRATE_RULE =
+  "Before each group of actions, write one or two short sentences in the language of the task explaining what you are " +
+  "about to do and why (like a colleague narrating progress). Keep it brief (no long paragraphs) and do not repeat those " +
+  "progress notes in the final result.";
+
 function executorPrompt(task_id, note, proj, round = 1, environment = []) {
   if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment);
   return [
@@ -408,6 +447,7 @@ function executorPrompt(task_id, note, proj, round = 1, environment = []) {
     `If board/reviews/${task_id}.md exists, this is a new round: apply the changes it asks for.`,
     "Write ONLY inside this folder. Do not modify board/tasks/, board/reviews/ or PROTOCOL.md.",
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
+    ...(AGY_NARRATE ? [NARRATE_RULE] : []),
     `When done, create or replace board/results/${task_id}.md following board/templates/result.md, in the language of the task.`,
     roundText(round, "board/rounds/"),
     "If you cannot complete the task, still create the result with status: blocked and explain why.",
@@ -435,6 +475,7 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [])
       "DO run the checks (tests, linters, builds) that the task and the project's rules require for what you changed, and paste their output in the result.",
     `Write only inside this folder (what the task asks for) and your result in ${result}. Do not modify the task, the review or PROTOCOL.md.`,
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
+    ...(AGY_NARRATE ? [NARRATE_RULE] : []),
     `When done, create or replace ${result} following the template, in the language of the task.`,
     roundText(round, ROUNDS),
     "If you cannot complete the task, still create the result with status: blocked and explain why.",
@@ -780,7 +821,7 @@ function registerGemini(server) {
       return ok(
         `Gemini started ${task_id}, round ${round} (${started}) in ${proj.name ? `project ${proj.name} (${proj.dir})` : "work/"}. ` +
           `Model: ${model || "agy's default"}${chosen.effort ? ` (effort ${chosen.effort}, from ${effortSource})` : ""}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
-          `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}.\n` +
+          `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}, narration ${AGY_NARRATE ? "on" : "off"}.\n` +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
           environment.warnings.map((w) => `Note: ${w}\n`).join("") +

@@ -12,6 +12,14 @@ Things learned while building and using the bridge. Versions matter: these were 
 - Questions (`gemini_ask`): `--mode plan` and `--output-format json`, 5-minute limit.
 - `stream-json` events are turned into the live file (`work/board/logs/T-NNNN.live.txt`) as they arrive; the full output
   is saved as JSON in `work/board/logs/`.
+- **Live narration (`text_delta`)**: in `-p --output-format stream-json`, `agy` does **not** emit internal reasoning text
+  (only thinking duration and `thinking_tokens` in `usage`), but it **does** emit whatever assistant text Gemini writes,
+  split across `step_update` events (`step_type: "agent_response"`, `state: "ACTIVE"`, `text_delta: "…"`), closed by a
+  `DONE` event with the same `step_index`. The bridge accumulates `text_delta` per `step_index` and, on `DONE`, writes a
+  `HH:MM:SS  💬 <text>` line (whitespace collapsed, truncated to at most 300 characters with `…`) right before the
+  `· thought N s` line. Steps without text stay unchanged. When `AGY_NARRATE` is on (`1`, default; `0` disables it), the
+  task prompt asks Gemini to write one or two short sentences before each group of actions; the live formatter still
+  displays any `text_delta` Gemini writes even when `AGY_NARRATE=0`.
 - The bridge never reads or touches agy's credentials: agy signs in on its own.
 
 ## Reasoning effort (agy 1.5.31)
@@ -93,9 +101,10 @@ Things learned while building and using the bridge. Versions matter: these were 
   of directly, so the test double runs without a shell on Windows, macOS, and Linux.
 - **What `tools/fake-agy.mjs` imitates:** headless `agy -p` flags (`--output-format text|json|stream-json`,
   `--print-timeout`, `--mode`, `--model`, `--dangerously-skip-permissions`, `--sandbox`), `stream-json` events (`init`,
-  `step_update` for `write_file` and `run_command`, `result` with `usage`), fixed model-list validation with `agy`'s
-  error shape (`status: "ERROR"`, exit code `1`), fixed `models` / `usage` / `login --status` subcommands, scenario-driven
-  file writes, delays, errors, and invocation logging (`FAKE_AGY_LOG`).
+  `step_update` for `write_file`, `run_command`, and `agent_response` with chunked `text_delta` via scenario `messages`,
+  plus `result` with `usage`), fixed model-list validation with `agy`'s error shape (`status: "ERROR"`, exit code `1`),
+  fixed `models` / `usage` / `login --status` subcommands, scenario-driven file writes, delays, errors, and invocation
+  logging (`FAKE_AGY_LOG`).
 - **What it does not imitate:** real LLM reasoning, real `agy` runtime/OS quirks (`--mode plan` outside-folder denial,
   `--disable-slash-commands`, Windows permission prompts, `--sandbox`), actual shell command execution (commands are only
   reported as `run_command` events), OAuth login/tokens, or live network/quota behavior.
