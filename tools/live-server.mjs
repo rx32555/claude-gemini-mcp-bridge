@@ -76,7 +76,7 @@ function renderHtmlLine(line, index) {
   }
   const { time, body } = splitLiveLine(line);
   if (time) {
-    return `<div class="line kind-${kind}"><span class="time">${escapeHtml(time)}</span><span class="body">${escapeHtml(body)}</span></div>`;
+    return `<div class="line line-cols kind-${kind}"><span class="time">${escapeHtml(time)}</span><span class="body">${escapeHtml(body)}</span></div>`;
   }
   return `<div class="line kind-${kind}"><span class="body">${escapeHtml(line)}</span></div>`;
 }
@@ -232,11 +232,19 @@ function renderTaskPage({ taskId, title, state, lines, nonce }) {
     .badge-running .badge-dot { animation: pulse 1.4s ease-in-out infinite; }
     .badge-finished { color: ${COLORS.end}; border-color: ${COLORS.end}; }
     .badge-failed { color: ${COLORS.error}; border-color: ${COLORS.error}; }
+    .badge-disconnected { color: ${COLORS.error}; border-color: ${COLORS.error}; }
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .bar-btn { background: ${COLORS.bg}; color: ${COLORS.titleText}; border: 1px solid ${COLORS.border}; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 11px; cursor: pointer; flex-shrink: 0; }
+    .bar-btn:hover { border-color: ${COLORS.header}; color: ${COLORS.tool}; }
+    #reconnect-btn { display: none; color: ${COLORS.narration}; border-color: ${COLORS.narration}; }
+    #reconnect-btn.visible { display: inline-flex; align-items: center; }
     .back-link { color: ${COLORS.titleText}; text-decoration: none; font-size: 12px; flex-shrink: 0; padding: 2px 6px; border-radius: 4px; }
     .back-link:hover { color: ${COLORS.header}; }
     #log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px 18px 20px; font-size: 13px; line-height: 21px; }
     .line { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-height: 21px; }
+    .line-cols { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; }
+    .line-cols .time { white-space: pre; }
+    .line-cols .body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
     .time { color: ${COLORS.time}; }
     .kind-header { color: ${COLORS.header}; font-weight: 600; margin-bottom: 4px; }
     .kind-narration .body { color: ${COLORS.narration}; font-weight: 600; }
@@ -257,6 +265,8 @@ function renderTaskPage({ taskId, title, state, lines, nonce }) {
     <div class="dots" aria-hidden="true"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
     <div class="title-text" title="${escapeHtml(fullTitle)}"><strong>${escapeHtml(taskId)}</strong>${title ? ` · ${escapeHtml(title)}` : ""}</div>
     <span id="status-badge" class="badge ${statusBadgeClass}"><span class="badge-dot" aria-hidden="true"></span><span id="status-text">${escapeHtml(status)}</span></span>
+    <button id="reconnect-btn" class="bar-btn" type="button">Reconnect</button>
+    <button id="copy-btn" class="bar-btn" type="button">Copy log</button>
     <a class="back-link" href="/">All</a>
   </header>
   <main id="log" data-task="${escapeHtml(taskId)}" data-status="${escapeHtml(status)}" data-rendered="${lines.length}">
@@ -273,9 +283,14 @@ ${renderedLines}
       var statusTextEl = document.getElementById("status-text");
       var usageEl = document.getElementById("usage");
       var jumpBtn = document.getElementById("jump-btn");
+      var copyBtn = document.getElementById("copy-btn");
+      var reconnectBtn = document.getElementById("reconnect-btn");
       var taskId = logEl.dataset.task;
       var rendered = Number(logEl.dataset.rendered || "0");
+      var lastStatus = logEl.dataset.status || "running";
+      var isDisconnected = false;
       var autoScroll = true;
+      var copyTimer = null;
 
       function isNearBottom() {
         return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight <= 24;
@@ -302,9 +317,61 @@ ${renderedLines}
       });
 
       function setStatus(status) {
+        lastStatus = status;
+        if (isDisconnected) return;
         statusTextEl.textContent = status;
         badgeEl.className = "badge " + (status === "running" ? "badge-running" : status === "finished" ? "badge-finished" : "badge-failed");
       }
+
+      function getPlainLogText() {
+        var rows = logEl.querySelectorAll(".line");
+        var out = [];
+        for (var i = 0; i < rows.length; i++) out.push(rows[i].textContent || "");
+        return out.join("\\n");
+      }
+
+      function showCopyLabel(label) {
+        copyBtn.textContent = label;
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(function () {
+          copyBtn.textContent = "Copy log";
+          copyTimer = null;
+        }, 2000);
+      }
+
+      function selectLogText() {
+        try {
+          var range = document.createRange();
+          range.selectNodeContents(logEl);
+          var sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch {}
+      }
+
+      copyBtn.addEventListener("click", function () {
+        var text = getPlainLogText();
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(text).then(
+            function () {
+              showCopyLabel("Copied");
+            },
+            function () {
+              selectLogText();
+              showCopyLabel("Selected");
+            }
+          );
+        } else {
+          selectLogText();
+          showCopyLabel("Selected");
+        }
+      });
+
+      reconnectBtn.addEventListener("click", function () {
+        window.location.reload();
+      });
 
       function formatUsage(data) {
         var parts = [];
@@ -329,6 +396,7 @@ ${renderedLines}
         if (kind === "header") {
           row.textContent = ev.line || "";
         } else if (ev.time) {
+          row.className = "line line-cols kind-" + kind;
           var tSpan = document.createElement("span");
           tSpan.className = "time";
           tSpan.textContent = ev.time;
@@ -350,12 +418,35 @@ ${renderedLines}
 
       scrollToBottom();
 
-      if (logEl.dataset.status === "running" && typeof EventSource === "function") {
+      if (typeof EventSource === "function") {
         var es = new EventSource("/" + taskId + "/events");
-        es.addEventListener("reset", function () {
+        es.addEventListener("open", function () {
+          if (isDisconnected) {
+            isDisconnected = false;
+            reconnectBtn.classList.remove("visible");
+            setStatus(lastStatus);
+          }
+        });
+        es.addEventListener("error", function () {
+          if (!isDisconnected) {
+            isDisconnected = true;
+            statusTextEl.textContent = "disconnected";
+            badgeEl.className = "badge badge-disconnected";
+            reconnectBtn.classList.add("visible");
+          }
+        });
+        es.addEventListener("reset", function (e) {
           logEl.textContent = "";
           rendered = 0;
+          autoScroll = true;
+          updateJumpButton();
           setStatus("running");
+          var model = "";
+          try {
+            var data = JSON.parse(e.data);
+            if (data && data.model) model = data.model;
+          } catch {}
+          usageEl.textContent = model ? "model: " + model : "Waiting for output…";
         });
         es.addEventListener("line", function (e) {
           try {
@@ -371,7 +462,6 @@ ${renderedLines}
           } catch {
             setStatus("finished");
           }
-          es.close();
         });
       }
     })();
@@ -407,6 +497,27 @@ function writeSse(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function readFirstLine(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(512);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (n <= 0) return "";
+    const text = buf.subarray(0, n).toString("utf8").replace(/\r\n/g, "\n");
+    const nl = text.indexOf("\n");
+    return nl >= 0 ? text.slice(0, nl) : text;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 function handleEvents(req, res, taskId, { logsDir, activeStreams }) {
   const file = liveFile(taskId, logsDir);
   const stFile = stateFile(taskId, logsDir);
@@ -426,6 +537,14 @@ function handleEvents(req, res, taskId, { logsDir, activeStreams }) {
   let offset = 0;
   let lineIndex = 0;
   let closed = false;
+  let initialized = false;
+  let currentStarted = null;
+  let endedStarted = null;
+  let currentFirstLine = null;
+  let lastLiveSize = 0;
+  let lastLiveMtimeMs = 0;
+  let awaitingRewrite = false;
+  let prevRoundSnapshot = null;
   let watcher = null;
   let pollTimer = null;
   let pingTimer = null;
@@ -456,20 +575,54 @@ function handleEvents(req, res, taskId, { logsDir, activeStreams }) {
   };
   activeStreams.add(cleanup);
 
-  function pumpLines(flushPartial = false) {
+  function emitReset(state) {
+    if (offset > 0 || currentFirstLine !== null) {
+      prevRoundSnapshot = {
+        size: lastLiveSize,
+        mtimeMs: lastLiveMtimeMs,
+        firstLine: currentFirstLine,
+      };
+    }
+    offset = 0;
+    lineIndex = 0;
+    currentFirstLine = null;
+    endedStarted = null;
+    writeSse(res, "reset", {
+      task_id: taskId,
+      round: state?.round ?? null,
+      model: state?.model ?? null,
+    });
+  }
+
+  function pumpLines(flushPartial = false, state = null) {
     if (closed || !fs.existsSync(file)) return;
-    let size;
+    let st;
     try {
-      size = fs.statSync(file).size;
+      st = fs.statSync(file);
     } catch {
       return;
     }
-    if (size < offset) {
+    const size = st.size;
+    let rewritten = size < offset;
+    if (!rewritten && offset > 0 && st.mtimeMs !== lastLiveMtimeMs && currentFirstLine !== null) {
+      const curFirst = readFirstLine(file);
+      if (curFirst !== null && curFirst !== currentFirstLine) rewritten = true;
+    }
+    if (rewritten) {
       offset = 0;
       lineIndex = 0;
-      writeSse(res, "reset", { task_id: taskId });
+      currentFirstLine = null;
+      writeSse(res, "reset", {
+        task_id: taskId,
+        round: state?.round ?? null,
+        model: state?.model ?? null,
+      });
     }
-    if (size <= offset) return;
+    if (size <= offset) {
+      lastLiveSize = size;
+      lastLiveMtimeMs = st.mtimeMs;
+      return;
+    }
 
     let buf;
     let fd;
@@ -500,30 +653,78 @@ function handleEvents(req, res, taskId, { logsDir, activeStreams }) {
     const norm = text.replace(/\r\n/g, "\n");
     const lines = norm.endsWith("\n") ? norm.slice(0, -1).split("\n") : norm.split("\n");
     for (const line of lines) {
+      if (lineIndex === 0) currentFirstLine = line;
       const kind = classifyLine(line, lineIndex);
       const { time, body } = splitLiveLine(line);
       writeSse(res, "line", { index: lineIndex, line, kind, time, body });
       lineIndex++;
     }
     offset += sliceLen;
+    lastLiveSize = size;
+    lastLiveMtimeMs = st.mtimeMs;
   }
 
   function tick() {
     if (closed) return;
-    pumpLines(false);
     const state = readState(taskId, logsDir);
+
+    if (!initialized) {
+      initialized = true;
+      currentStarted = state?.started ?? null;
+    } else if (state) {
+      const startedChanged = Boolean(state.started && currentStarted && state.started !== currentStarted);
+      const restartedFromEnded = endedStarted !== null && state.status === "running";
+      if (startedChanged || restartedFromEnded) {
+        currentStarted = state.started ?? currentStarted;
+        emitReset(state);
+        awaitingRewrite = true;
+      } else if (!currentStarted && state.started) {
+        currentStarted = state.started;
+      }
+    }
+
+    if (awaitingRewrite) {
+      if (fs.existsSync(file)) {
+        let st;
+        try {
+          st = fs.statSync(file);
+        } catch {
+          st = null;
+        }
+        if (st) {
+          const curFirst = readFirstLine(file);
+          const stillOld =
+            prevRoundSnapshot !== null &&
+            prevRoundSnapshot.firstLine !== null &&
+            curFirst === prevRoundSnapshot.firstLine &&
+            st.size === prevRoundSnapshot.size &&
+            st.mtimeMs === prevRoundSnapshot.mtimeMs;
+          if (!stillOld) {
+            awaitingRewrite = false;
+            prevRoundSnapshot = null;
+          }
+        }
+      }
+    }
+
+    if (!awaitingRewrite) {
+      pumpLines(false, state);
+    }
+
     if (state && state.status !== "running") {
-      // Final flush in case the end line landed between pumpLines and readState.
-      pumpLines(true);
-      writeSse(res, "end", {
-        task_id: taskId,
-        status: state.status,
-        model: state.model ?? null,
-        usage: state.usage ?? null,
-        ended: state.ended ?? null,
-        round: state.round ?? null,
-      });
-      cleanup();
+      const endKey = state.started ?? "__ended__";
+      if (endedStarted !== endKey) {
+        if (!awaitingRewrite) pumpLines(true, state);
+        endedStarted = endKey;
+        writeSse(res, "end", {
+          task_id: taskId,
+          status: state.status,
+          model: state.model ?? null,
+          usage: state.usage ?? null,
+          ended: state.ended ?? null,
+          round: state.round ?? null,
+        });
+      }
     }
   }
 

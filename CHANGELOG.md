@@ -13,12 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give its address, and CLAUDE.md says to open it in the app's browser panel by default. `BRIDGE_LIVE_VIEW=0` turns it
   off; `BRIDGE_LIVE_PORT` fixes the port. `tools/watch.mjs` now uses the same colors in the terminal (`NO_COLOR`
   respected). Line classification and palette shared in `tools/live-format.mjs`.
+- Live view UX improvements: `Copy log` button in the title bar (copies plain log lines without colors, confirms with
+  `Copied`, and falls back to selecting the log when clipboard access is unavailable), `disconnected` badge with a
+  `Reconnect` button when the server connection drops, and two-column hanging-indent layout for timestamped lines.
 - Live terminal screenshot (`docs/assets/watch.svg`) embedded in `README.md` with its zero-dependency generator script (`docs/assets/render-watch-svg.mjs`) rendering `docs/assets/watch-sample.txt`.
 - `CONTRIBUTING.md` covering local setup, offline test suites (`npm test`), project rules, contribution workflow, and release steps.
 - `SECURITY.md` with private vulnerability reporting instructions, scope, and credential-handling guidance.
 - GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
 
 ### Changed
+- Live view SSE stream now stays open after a task finishes (with keepalive heartbeats) and the page opens `EventSource`
+  even for finished tasks, automatically emitting `reset` and following subsequent rounds without reloading.
 - **Minimum Node.js is now 22** (was 20): the pinned `@modelcontextprotocol/server-filesystem` (the `board` server)
   no longer runs on Node 20, which also reached end of life in April 2026. `package.json`, the setup launchers and
   wizard, and the docs say so; CI tests Node 22 and 24.
