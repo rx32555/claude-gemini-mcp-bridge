@@ -62,9 +62,10 @@ no `xhigh`) makes agy fail at once without spending quota.
 
 A task with `project: <sibling folder>` makes Gemini work in that folder (next to the bridge, or under
 `BRIDGE_PROJECTS_ROOT`) and write its result to the central board. One task at a time per project. Inside the project,
-its own `CLAUDE.md` / `AGENTS.md` rules apply. Per-project environment variables, PATH folders and time limit go in
-`config/projects.json` (see `config/projects.example.json`), not in each task. `gemini_ask` with `project` asks Gemini
-about that folder's code (read-only).
+its own `CLAUDE.md` / `AGENTS.md` rules apply. Per-project environment variables, PATH folders, time limit, and
+worktree settings (`isolation`, `worktrees_dir`, `worktree_links`) go in `config/projects.json` (see
+`config/projects.example.json`), not in each task. `gemini_ask` with `project` asks Gemini about that folder's code
+(read-only).
 
 ## Rules
 

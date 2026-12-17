@@ -104,8 +104,15 @@ For tasks on a sibling git project (`project: <folder>`), you can run Gemini in 
 parallel, or for large or risky changes).
 
 - **How to enable**: add `isolation: worktree` to the task header, or set `"isolation": "worktree"` for that project in
-  `config/projects.json` (a task can opt out with `isolation: none`). Worktrees are created under `BRIDGE_WORKTREES_DIR`
-  (default: `~/.claude-gemini-bridge/worktrees`, outside synced folders).
+  `config/projects.json` (a task can opt out with `isolation: none`). By default, worktrees are created under
+  `BRIDGE_WORKTREES_DIR` (`~/.claude-gemini-bridge/worktrees`, outside synced folders) as
+  `<worktrees_dir>/<project>-<T-NNNN>`.
+- **Per-project worktree folder (`worktrees_dir`)**: a project can set `"worktrees_dir"` in `config/projects.json`
+  (relative to the project folder, e.g. `".claude/worktrees"`, or an absolute path) to override `BRIDGE_WORKTREES_DIR`
+  for that project. This is useful when a project's code or tests locate sibling folders by walking up from the working
+  folder — a worktree outside the tree cannot see those siblings. When `worktrees_dir` resolves inside the project
+  folder, it must be ignored by git in the original repository (`git check-ignore`, e.g. `.claude/` in `.gitignore`),
+  otherwise delegation fails before launching `agy` so the original working tree stays clean.
 - **What a worktree does not carry**: uncommitted changes in the original project (the bridge warns on delegation) and
   git-ignored files or folders (`node_modules`, `.venv`, local configs). To expose git-ignored paths in the worktree,
   list them under `"worktree_links"` in `config/projects.json`:
@@ -127,9 +134,9 @@ parallel, or for large or risky changes).
   3. To throw away a task's worktree and branch completely: `node tools/worktree.mjs T-NNNN discard` (dry run), then
      `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders (including external `from` targets) are unlinked
      safely before removal, never deleting the original folder's contents.
-  4. To audit all worktrees in `BRIDGE_WORKTREES_DIR` and `bridge/T-NNNN` branches across projects (read-only):
-     `node tools/worktree.mjs list`. It flags stale worktrees (from `closed` or untracked tasks) and prints the
-     `discard --yes` command to clean them up.
+  4. To audit all worktrees in `BRIDGE_WORKTREES_DIR`, per-project `worktrees_dir` folders from `config/projects.json`,
+     and `bridge/T-NNNN` branches across projects (read-only): `node tools/worktree.mjs list`. It flags stale worktrees
+     (from `closed` or untracked tasks) and prints the `discard --yes` command to clean them up.
 
 ### Safety features
 
@@ -166,7 +173,7 @@ optional):
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
-| `BRIDGE_WORKTREES_DIR` | `~/.claude-gemini-bridge/worktrees` | Folder where isolated git worktrees are created (also offered as an optional prompt by `setup.mjs`) |
+| `BRIDGE_WORKTREES_DIR` | `~/.claude-gemini-bridge/worktrees` | Default folder where isolated git worktrees are created (overridable per project with `worktrees_dir` in `config/projects.json`; also offered as an optional prompt by `setup.mjs`) |
 | `BRIDGE_PROTECT` | — | Extra files/folders for the integrity check (separated by `;` on Windows, `:` elsewhere) |
 | `BRIDGE_MAX_DEPTH` | `1` | Loop guard depth |
 

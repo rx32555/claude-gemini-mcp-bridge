@@ -254,8 +254,22 @@ function emitNextMessage() {
   emitAgentResponse(messages[messageCursor++]);
 }
 
+function hasAncestorEntry(startDir, targetName) {
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (fs.existsSync(path.join(cur, targetName))) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
 // Scenario writes: relative to cwd or absolute, reported as write_file steps.
+// Optional `ifAncestorHas` writes the file only if that sibling/entry exists in cwd or any ancestor folder.
 for (const entry of Array.isArray(scenario.writes) ? scenario.writes : []) {
+  if (entry.ifAncestorHas && !hasAncestorEntry(cwd, String(entry.ifAncestorHas))) {
+    continue;
+  }
   const absPath = path.resolve(cwd, entry.path);
   fs.mkdirSync(path.dirname(absPath), { recursive: true });
   if (entry.append) fs.appendFileSync(absPath, entry.content ?? "", "utf8");

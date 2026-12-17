@@ -101,26 +101,100 @@ function resolveProjectDir(name) {
   return { dir, name: entry.name };
 }
 
-function configuredWorktreeLinks(projectName) {
-  if (!projectName || !fs.existsSync(PROJECTS_CONFIG)) return [];
+function expandHome(p) {
+  return p.replace(/^~(?=$|[\\/])/, os.homedir());
+}
+
+function readProjectsConfig() {
+  if (!fs.existsSync(PROJECTS_CONFIG)) return {};
   try {
     const conf = JSON.parse(fs.readFileSync(PROJECTS_CONFIG, "utf8").replace(/^\uFEFF/, ""));
-    const key = Object.keys(conf.projects ?? {}).find((k) => k.toLowerCase() === projectName.toLowerCase());
-    if (!key) return [];
-    const list = conf.projects[key]?.worktree_links;
-    if (!Array.isArray(list)) return [];
-    const out = [];
-    for (const entry of list) {
-      if (typeof entry === "string" && entry.trim()) {
-        out.push(entry);
-      } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.path === "string" && entry.path.trim()) {
-        out.push(entry.path);
+    return conf && typeof conf.projects === "object" && conf.projects !== null ? conf.projects : {};
+  } catch {
+    return {};
+  }
+}
+
+function configuredProjectWorktreesDir(projectName, projectDir) {
+  if (!projectName) return null;
+  const projects = readProjectsConfig();
+  const key = Object.keys(projects).find((k) => k.toLowerCase() === projectName.toLowerCase());
+  if (!key) return null;
+  const raw = projects[key]?.worktrees_dir;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const expanded = expandHome(raw.trim());
+  let resolved;
+  if (path.isAbsolute(expanded)) {
+    resolved = path.resolve(expanded);
+  } else if (projectDir) {
+    resolved = path.resolve(projectDir, expanded);
+  } else {
+    return null;
+  }
+  if (projectDir && samePath(resolved, projectDir)) return null;
+  return resolved;
+}
+
+function collectConfiguredWorktreesDirs(repos) {
+  const byProject = new Map();
+  const extraRoots = [];
+  const seenRoots = new Set([normCase(realPath(WORKTREES_DIR))]);
+  const projects = readProjectsConfig();
+  let rootEntries = null;
+  const findProjectDir = (name) => {
+    const repo = repos.find((r) => r.name.toLowerCase() === name.toLowerCase());
+    if (repo) return repo.dir;
+    if (rootEntries === null) {
+      try {
+        rootEntries = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true });
+      } catch {
+        rootEntries = [];
       }
     }
-    return out;
-  } catch {
-    return [];
+    const match = rootEntries.find((d) => d.isDirectory() && d.name.toLowerCase() === name.toLowerCase());
+    return match ? path.join(PROJECTS_ROOT, match.name) : null;
+  };
+
+  for (const [projName, cfg] of Object.entries(projects)) {
+    const raw = cfg?.worktrees_dir;
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const projectDir = findProjectDir(projName);
+    const expanded = expandHome(raw.trim());
+    let resolved;
+    if (path.isAbsolute(expanded)) {
+      resolved = path.resolve(expanded);
+    } else if (projectDir) {
+      resolved = path.resolve(projectDir, expanded);
+    } else {
+      continue;
+    }
+    if (projectDir && samePath(resolved, projectDir)) continue;
+    byProject.set(projName.toLowerCase(), resolved);
+    const key = normCase(realPath(resolved));
+    if (!seenRoots.has(key)) {
+      seenRoots.add(key);
+      extraRoots.push({ dir: resolved, projectName: projName, projectDir });
+    }
   }
+  return { byProject, extraRoots };
+}
+
+function configuredWorktreeLinks(projectName) {
+  if (!projectName) return [];
+  const projects = readProjectsConfig();
+  const key = Object.keys(projects).find((k) => k.toLowerCase() === projectName.toLowerCase());
+  if (!key) return [];
+  const list = projects[key]?.worktree_links;
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const entry of list) {
+    if (typeof entry === "string" && entry.trim()) {
+      out.push(entry);
+    } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.path === "string" && entry.path.trim()) {
+      out.push(entry.path);
+    }
+  }
+  return out;
 }
 
 // Finds symlinks/junctions inside the worktree created for worktree_links (from projects.json, plus any
@@ -393,11 +467,12 @@ function formatTable(rows, cols) {
 
 function collectWorktreeInventory() {
   const states = readAllStates();
-  const stateProjects = [];
+  const extraNames = [...Object.keys(readProjectsConfig())];
   for (const st of states.values()) {
-    if (st?.project) stateProjects.push(st.project);
+    if (st?.project) extraNames.push(st.project);
   }
-  const repos = discoverProjectRepos(stateProjects);
+  const repos = discoverProjectRepos(extraNames);
+  const { byProject: wtDirByProject, extraRoots } = collectConfiguredWorktreesDirs(repos);
 
   const entries = [];
   const byProjBranch = new Map();
@@ -415,6 +490,7 @@ function collectWorktreeInventory() {
 
   // 1. Scan bridge/* branches and linked worktrees in every discovered project repo.
   for (const repo of repos) {
+    const repoWtRoot = wtDirByProject.get(repo.name.toLowerCase()) || WORKTREES_DIR;
     const wtList = parseWorktreeListPorcelain(git(repo.dir, ["worktree", "list", "--porcelain"]));
     const wtByBranch = new Map();
     for (const wt of wtList) {
@@ -437,7 +513,7 @@ function collectWorktreeInventory() {
         const dir =
           wt?.dir ||
           (stMatches && st.worktree?.dir ? path.resolve(st.worktree.dir) : null) ||
-          (taskId ? path.join(WORKTREES_DIR, `${repo.name}-${taskId}`) : null);
+          (taskId ? path.join(repoWtRoot, `${repo.name}-${taskId}`) : null);
         const unixSec = Number(unixRaw);
         register({
           taskId,
@@ -453,14 +529,19 @@ function collectWorktreeInventory() {
       }
     }
 
-    // Any linked worktree under WORKTREES_DIR on another branch or detached HEAD.
+    // Any linked worktree under WORKTREES_DIR (or a project's configured worktrees_dir) on another branch or detached HEAD.
     for (const wt of wtList) {
       if (samePath(wt.dir, repo.dir)) continue;
-      if (!isInside(wt.dir, WORKTREES_DIR)) continue;
+      const inDefault = isInside(wt.dir, WORKTREES_DIR);
+      const inProjectRoot =
+        !inDefault && (isInside(wt.dir, repoWtRoot) || extraRoots.some((r) => isInside(wt.dir, r.dir)));
+      if (!inDefault && !inProjectRoot) continue;
       if (byDir.has(normCase(realPath(wt.dir)))) continue;
       const baseName = path.basename(wt.dir);
       const m = baseName.match(/^.+-(T-\d{4})$/);
       const taskId = m ? m[1] : null;
+      // In a per-project worktrees_dir (e.g. .claude/worktrees, shared with other tools), ignore non-bridge worktrees.
+      if (inProjectRoot && !taskId && !(wt.branch && wt.branch.startsWith("bridge/"))) continue;
       const st = taskId ? states.get(taskId) ?? null : null;
       const stMatches = st && (st.project ?? "").toLowerCase() === repo.name.toLowerCase();
       register({
@@ -482,10 +563,11 @@ function collectWorktreeInventory() {
     if (!st?.worktree?.branch && !st?.worktree?.dir) continue;
     const project = st.project || null;
     const branch = st.worktree.branch || `bridge/${taskId}`;
+    const projWtRoot = project ? wtDirByProject.get(project.toLowerCase()) || WORKTREES_DIR : WORKTREES_DIR;
     const dir = st.worktree.dir
       ? path.resolve(st.worktree.dir)
       : project
-        ? path.join(WORKTREES_DIR, `${project}-${taskId}`)
+        ? path.join(projWtRoot, `${project}-${taskId}`)
         : null;
     const existing =
       (project && branch && byProjBranch.get(`${project.toLowerCase()}::${branch}`)) ||
@@ -509,19 +591,25 @@ function collectWorktreeInventory() {
     });
   }
 
-  // 3. Include any remaining folders directly inside WORKTREES_DIR (e.g. orphaned folders without branch or state).
-  if (fs.existsSync(WORKTREES_DIR)) {
+  // 3. Include remaining folders inside WORKTREES_DIR and every per-project worktrees_dir from projects.json
+  //    (e.g. orphaned folders without branch or state). For shared per-project folders, ignore non-bridge entries.
+  const scanRoots = [
+    { dir: WORKTREES_DIR, isDefault: true, projectName: null, projectDir: null },
+    ...extraRoots.map((r) => ({ ...r, isDefault: false })),
+  ];
+  for (const scanRoot of scanRoots) {
+    if (!fs.existsSync(scanRoot.dir)) continue;
     let dirEntries = [];
     try {
-      dirEntries = fs.readdirSync(WORKTREES_DIR, { withFileTypes: true });
+      dirEntries = fs.readdirSync(scanRoot.dir, { withFileTypes: true });
     } catch {}
     for (const d of dirEntries) {
       if (!d.isDirectory()) continue;
-      const subDir = path.join(WORKTREES_DIR, d.name);
+      const subDir = path.join(scanRoot.dir, d.name);
       if (byDir.has(normCase(realPath(subDir)))) continue;
       let taskId = null;
-      let project = null;
-      let projectDir = null;
+      let project = scanRoot.projectName;
+      let projectDir = scanRoot.projectDir;
       let branch = null;
       let branchExists = false;
       const nameMatch = d.name.match(/^(.+)-(T-\d{4})$/);
@@ -548,6 +636,7 @@ function collectWorktreeInventory() {
           branchExists = gitRun(projectDir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
         }
       }
+      if (!scanRoot.isDefault && !nameMatch && !(branch && branch.startsWith("bridge/"))) continue;
       const st = taskId ? states.get(taskId) ?? null : null;
       register({
         taskId,
@@ -703,7 +792,8 @@ if (state) {
   proj = resolveProjectDir(state.project);
   branch = state.worktree.branch;
   base = state.worktree.base;
-  worktreeDir = path.resolve(state.worktree.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
+  const projWtRoot = configuredProjectWorktreesDir(proj.name, proj.dir);
+  worktreeDir = path.resolve(state.worktree.dir || path.join(projWtRoot || WORKTREES_DIR, `${proj.name}-${taskId}`));
 } else if (action === "discard") {
   // Allow discarding an orphaned worktree or bridge/T-NNNN branch even if its state file was removed.
   const matches = collectWorktreeInventory().filter((e) => e.taskId === taskId && e.projectDir);
@@ -717,7 +807,8 @@ if (state) {
   proj = { dir: m.projectDir, name: m.project };
   branch = m.branch || `bridge/${taskId}`;
   base = null;
-  worktreeDir = path.resolve(m.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
+  const projWtRoot = configuredProjectWorktreesDir(proj.name, proj.dir);
+  worktreeDir = path.resolve(m.dir || path.join(projWtRoot || WORKTREES_DIR, `${proj.name}-${taskId}`));
 } else {
   fail(`${taskId}: no run recorded (${path.relative(WORK, stateFile(taskId, LOGS))}). Was it delegated?`);
 }
@@ -725,10 +816,15 @@ if (state) {
 if (samePath(worktreeDir, proj.dir)) {
   fail(`Refusing to operate: worktree path resolves to the original project folder (${proj.dir}).`);
 }
-if (!isInside(worktreeDir, WORKTREES_DIR)) {
+const allowedRoots = [WORKTREES_DIR];
+const projWtRoot = configuredProjectWorktreesDir(proj.name, proj.dir);
+if (projWtRoot && !samePath(projWtRoot, WORKTREES_DIR)) {
+  allowedRoots.push(projWtRoot);
+}
+if (!allowedRoots.some((root) => isInside(worktreeDir, root))) {
   fail(
-    `Refusing to operate on ${worktreeDir}: it is outside WORKTREES_DIR (${WORKTREES_DIR}). ` +
-      "Set BRIDGE_WORKTREES_DIR if this task used a different worktrees folder."
+    `Refusing to operate on ${worktreeDir}: it is outside allowed worktrees folders (${allowedRoots.join(", ")}). ` +
+      `Set BRIDGE_WORKTREES_DIR or "worktrees_dir" for ${proj.name} in config/projects.json if this task used a different worktrees folder.`
   );
 }
 

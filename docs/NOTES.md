@@ -160,8 +160,11 @@ Things learned while building and using the bridge. Versions matter: these were 
   POSIX, `fs.unlinkSync` deletes only the junction/symlink itself without recursing into the target, guaranteeing the
   original folder's contents stay intact.
 - **Listing and auditing worktrees (`worktree.mjs list`)**: `node tools/worktree.mjs list` is read-only and scans
-  `BRIDGE_WORKTREES_DIR`, recorded task states, and `bridge/*` branches across git repos in `BRIDGE_PROJECTS_ROOT`,
-  flagging worktrees belonging to `closed` or untracked tasks as `stale` with suggested `discard --yes` commands.
+  `BRIDGE_WORKTREES_DIR`, every per-project `worktrees_dir` from `config/projects.json`, recorded task states, and
+  `bridge/*` branches across git repos in `BRIDGE_PROJECTS_ROOT`, flagging worktrees belonging to `closed` or untracked
+  tasks as `stale` with suggested `discard --yes` commands. In per-project `worktrees_dir` folders (which may be shared
+  with other tools, e.g. `.claude/worktrees`), subfolders that do not match the bridge naming (`<project>-T-NNNN`) or
+  a `bridge/*` branch are ignored so unrelated worktrees are not flagged.
 - **Read-only `diff` with untracked files**: `tools/worktree.mjs T-NNNN diff` runs `git read-tree HEAD` and `git add -A`
   against a temporary `GIT_INDEX_FILE` in `os.tmpdir()` and then `git diff --cached` against the base commit. That shows
   modified, deleted, and brand-new untracked files without modifying the worktree's real index or working tree.
@@ -169,9 +172,19 @@ Things learned while building and using the bridge. Versions matter: these were 
   fallback `-c user.name`/`user.email` only if git has no identity configured, and `-c commit.gpgsign=false` so the
   throwaway commit never blocks on GPG), runs `git merge --squash` in the project so Claude makes the final commit, and
   deletes `bridge/T-NNNN` with `git branch -D` (a squash merge is not an ancestry merge, so `-d` would refuse).
-- **Default location and shared config**: `WORKTREES_DIR` lives in `tools/paths.mjs` (reading `BRIDGE_WORKTREES_DIR` from
-  the environment or `config/mcp-servers.json`, defaulting to `~/.claude-gemini-bridge/worktrees`) so both `bridge.mjs`
-  and `worktree.mjs` agree on it and temporary worktrees stay outside sync folders (Dropbox/OneDrive) and `PROJECTS_ROOT`.
+- **Default location, shared config, and per-project `worktrees_dir`**: `WORKTREES_DIR` lives in `tools/paths.mjs`
+  (reading `BRIDGE_WORKTREES_DIR` from the environment or `config/mcp-servers.json`, defaulting to
+  `~/.claude-gemini-bridge/worktrees`) so both `bridge.mjs` and `worktree.mjs` agree on it and temporary worktrees stay
+  outside sync folders (Dropbox/OneDrive) and `PROJECTS_ROOT`. However, some projects discover sibling projects or shared
+  data folders by walking up parent directories from their own working directory; from a worktree outside the workspace
+  tree those sibling lookups fail and `worktree_links` cannot fix them because links live inside the worktree. Setting
+  `"worktrees_dir"` on a project in `config/projects.json` (relative to the project folder, e.g. `".claude/worktrees"`,
+  or absolute) places that project's worktrees at `<worktrees_dir>/<project>-<T-NNNN>` inside the tree while keeping
+  other projects on `BRIDGE_WORKTREES_DIR`. When `worktrees_dir` resolves inside the project folder, `bridge.mjs` refuses
+  to launch `agy` unless git ignores the target worktree path in the original repository (`git check-ignore`, and rejects
+  the project root itself or `.git/`), so the original repo's `git status` remains clean during and after the task.
+  `tools/worktree.mjs` (`diff`, `merge`, `discard`) reads the saved `state.worktree.dir` and accepts paths under either
+  `WORKTREES_DIR` or the project's configured `worktrees_dir`.
 - **Integrity fingerprint on worktrees**: a linked worktree's `.git` is a file pointing to the repo's common git dir, so
   `tools/bridge.mjs` hashes both that `.git` file and `hooks/` + `config` under `--git-common-dir`.
 
@@ -244,7 +257,8 @@ Things learned while building and using the bridge. Versions matter: these were 
   `step_update` for `write_file`, `run_command`, and `agent_response` with chunked `text_delta` via scenario `messages`,
   plus `result` with `usage`), fixed model-list validation with `agy`'s error shape (`status: "ERROR"`, exit code `1`),
   fixed `models` / `usage` / `login --status` subcommands (configurable via `FAKE_AGY_USAGE` and `FAKE_AGY_LOGIN_STATUS`),
-  scenario-driven file writes, pre-step (`delayMs`) and post-step (`afterStepsDelayMs`) delays, errors, and invocation
+  scenario-driven file writes (including optional `ifAncestorHas` to gate a write on finding a sibling folder walking up
+  from `cwd`), pre-step (`delayMs`) and post-step (`afterStepsDelayMs`) delays, errors, and invocation
   logging (`FAKE_AGY_LOG`).
 - **What `tools/fake-claude.mjs` imitates:** `claude --version`, `claude mcp add-json --scope user <name> <json>`
   (refusing existing names with `MCP server <name> already exists in user config` and exit code `1`),

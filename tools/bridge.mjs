@@ -340,11 +340,22 @@ function getVar(env, name) {
   return k ? env[k] : undefined;
 }
 
-// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreeLinks: [{ path: text, from: text | null }] }
+// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreesDir: string | null, worktreesDirRaw: string | null, worktreesDirError: string | null, worktreeLinks: [{ path: text, from: text | null }] }
 const ISOLATION_MODES = ["none", "worktree"];
 
 function projectEnvironment(proj) {
-  const empty = { extra: null, summary: [], warnings: [], minutes: null, isolation: null, isolationError: null, worktreeLinks: [] };
+  const empty = {
+    extra: null,
+    summary: [],
+    warnings: [],
+    minutes: null,
+    isolation: null,
+    isolationError: null,
+    worktreesDir: null,
+    worktreesDirRaw: null,
+    worktreesDirError: null,
+    worktreeLinks: [],
+  };
   if (!proj?.name || !fs.existsSync(PROJECTS_CONFIG)) return empty;
   let conf;
   try {
@@ -361,6 +372,9 @@ function projectEnvironment(proj) {
   let minutes = null;
   let isolation = null;
   let isolationError = null;
+  let worktreesDir = null;
+  let worktreesDirRaw = null;
+  let worktreesDirError = null;
   const worktreeLinks = [];
   if (p.minutes !== undefined) {
     if (Number.isInteger(p.minutes) && p.minutes >= 5 && p.minutes <= 120) minutes = p.minutes;
@@ -375,6 +389,18 @@ function projectEnvironment(proj) {
         isolationError = `config/projects.json: invalid isolation "${p.isolation}" for ${key}. Use one of: ${ISOLATION_MODES.join(", ")}.`;
       } else if (iso) {
         isolation = iso;
+      }
+    }
+  }
+  if (p.worktrees_dir !== undefined && p.worktrees_dir !== null) {
+    if (typeof p.worktrees_dir !== "string") {
+      worktreesDirError = `config/projects.json: "worktrees_dir" of ${key} must be a path string (relative to the project folder or absolute).`;
+    } else {
+      const raw = p.worktrees_dir.trim();
+      if (raw) {
+        worktreesDirRaw = raw;
+        const expanded = raw.replace(/^~(?=$|[\\/])/, HOME);
+        worktreesDir = path.resolve(proj.dir, expanded);
       }
     }
   }
@@ -424,7 +450,18 @@ function projectEnvironment(proj) {
     extra.PATH = [...folders, getVar(process.env, "PATH") ?? ""].join(path.delimiter);
     summary.push(`PATH starts with ${folders.join(path.delimiter)}`);
   }
-  return { extra: Object.keys(extra).length ? extra : null, summary, warnings, minutes, isolation, isolationError, worktreeLinks };
+  return {
+    extra: Object.keys(extra).length ? extra : null,
+    summary,
+    warnings,
+    minutes,
+    isolation,
+    isolationError,
+    worktreesDir,
+    worktreesDirRaw,
+    worktreesDirError,
+    worktreeLinks,
+  };
 }
 
 function resolveIsolation(task_id, proj, taskRaw, projectIso, projectIsoError) {
@@ -860,6 +897,15 @@ function samePath(a, b) {
   return WIN ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
+function isInside(child, parent) {
+  const rc = realPath(child);
+  const rp = realPath(parent);
+  const a = WIN ? rc.toLowerCase() : rc;
+  const b = WIN ? rp.toLowerCase() : rp;
+  const sep = b.endsWith(path.sep) ? "" : path.sep;
+  return a.startsWith(b + sep);
+}
+
 // Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
 // project (or an explicit `from` path resolved against the original project folder) into the worktree so tests and
 // local configs work without git seeing them as changes.
@@ -983,15 +1029,56 @@ function checkWorktreePrereqs(proj) {
   return { headSha: head.trim() };
 }
 
+function resolveProjectWorktreesDir(proj, env, task_id) {
+  if (env.worktreesDirError) return { error: `${task_id}: ${env.worktreesDirError}` };
+  const baseDir = env.worktreesDir || WORKTREES_DIR;
+  const rawLabel = env.worktreesDirRaw || baseDir;
+  if (samePath(baseDir, proj.dir)) {
+    return {
+      error:
+        `Cannot use worktrees_dir "${rawLabel}" for ${proj.name}: it resolves to the project folder itself (${proj.dir}). ` +
+        `Use a git-ignored subfolder (e.g. ".claude/worktrees") or a folder outside the project.`,
+    };
+  }
+  if (fs.existsSync(baseDir)) {
+    try {
+      if (!fs.statSync(baseDir).isDirectory()) {
+        return { error: `Cannot use worktrees_dir "${rawLabel}" for ${proj.name}: ${baseDir} exists and is not a directory.` };
+      }
+    } catch (e) {
+      return { error: `Cannot inspect worktrees_dir "${rawLabel}" (${baseDir}) for ${proj.name}: ${e.message}` };
+    }
+  }
+  if (isInside(baseDir, proj.dir)) {
+    const relBase = path.relative(realPath(proj.dir), realPath(baseDir)).split(path.sep).join("/");
+    if (relBase === ".git" || relBase.startsWith(".git/")) {
+      return { error: `Cannot use worktrees_dir "${rawLabel}" for ${proj.name}: it cannot live inside .git/.` };
+    }
+    // Check both the worktree folder and a file inside it so negation patterns or trailing-slash rules are respected.
+    const relWt = `${relBase}/${proj.name}-${task_id}`;
+    const dirIgnored = gitRun(proj.dir, ["check-ignore", "-q", "--", `${relWt}/`]).status === 0;
+    const fileIgnored = gitRun(proj.dir, ["check-ignore", "-q", "--", `${relWt}/.git`]).status === 0;
+    if (!dirIgnored || !fileIgnored) {
+      return {
+        error:
+          `Cannot use worktrees_dir "${rawLabel}" for ${proj.name}: "${relBase}/" is inside the project folder but is not ignored by git (git check-ignore). ` +
+          `Add "${relBase}/" to ${proj.name}/.gitignore (or choose a worktrees_dir outside the project) so the original repository does not see the worktree as untracked files.`,
+      };
+    }
+  }
+  return { dir: baseDir };
+}
+
 // Creates (round 1) or reuses (round 2+) an isolated git worktree for a project task on branch bridge/T-NNNN.
-function ensureWorktree(task_id, proj, links) {
+function ensureWorktree(task_id, proj, links, worktreesDir = WORKTREES_DIR) {
   const prereq = checkWorktreePrereqs(proj);
   if (prereq.error) return prereq;
   const headSha = prereq.headSha;
   const projCommon = git(proj.dir, ["rev-parse", "--git-common-dir"]);
   const projCommonDir = projCommon ? path.resolve(proj.dir, projCommon.trim()) : path.join(proj.dir, ".git");
 
-  const dir = path.join(WORKTREES_DIR, `${proj.name}-${task_id}`);
+  const baseWorktreesDir = worktreesDir || WORKTREES_DIR;
+  const dir = path.join(baseWorktreesDir, `${proj.name}-${task_id}`);
   const branch = `bridge/${task_id}`;
   const branchExists = gitRun(proj.dir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
   const dirExists = fs.existsSync(dir);
@@ -1014,7 +1101,7 @@ function ensureWorktree(task_id, proj, links) {
     reused = true;
   } else if (branchExists && !dirExists) {
     gitRun(proj.dir, ["worktree", "prune"]);
-    fs.mkdirSync(WORKTREES_DIR, { recursive: true });
+    fs.mkdirSync(baseWorktreesDir, { recursive: true });
     const add = gitRun(proj.dir, ["worktree", "add", dir, branch]);
     if (add.status !== 0) {
       return { error: `Could not attach worktree ${dir} to existing branch ${branch}: ${(add.stderr || add.stdout || "").trim()}` };
@@ -1024,7 +1111,7 @@ function ensureWorktree(task_id, proj, links) {
   } else if (!branchExists && dirExists) {
     return { error: `Cannot create worktree at ${dir}: the folder already exists, but branch ${branch} does not.` };
   } else {
-    fs.mkdirSync(WORKTREES_DIR, { recursive: true });
+    fs.mkdirSync(baseWorktreesDir, { recursive: true });
     const add = gitRun(proj.dir, ["worktree", "add", "-b", branch, dir, headSha]);
     if (add.status !== 0) {
       return { error: `Could not create worktree ${dir} on branch ${branch}: ${(add.stderr || add.stdout || "").trim()}` };
@@ -1254,9 +1341,13 @@ function registerGemini(server) {
       const environment = projectEnvironment(proj);
       const iso = resolveIsolation(task_id, proj, taskHdr.isolation, environment.isolation, environment.isolationError);
       if (iso.error) return fail(iso.error);
+      let targetWorktreesDir = WORKTREES_DIR;
       if (iso.mode === "worktree") {
         const prereq = checkWorktreePrereqs(proj);
         if (prereq.error) return fail(prereq.error);
+        const wtDirRes = resolveProjectWorktreesDir(proj, environment, task_id);
+        if (wtDirRes.error) return fail(wtDirRes.error);
+        targetWorktreesDir = wtDirRes.dir;
       }
       let quota = null;
       let quotaNote = "";
@@ -1288,7 +1379,7 @@ function registerGemini(server) {
       }
       let worktree = null;
       if (iso.mode === "worktree") {
-        const wt = ensureWorktree(task_id, proj, environment.worktreeLinks);
+        const wt = ensureWorktree(task_id, proj, environment.worktreeLinks, targetWorktreesDir);
         if (wt.error) return fail(wt.error);
         worktree = wt;
       }
