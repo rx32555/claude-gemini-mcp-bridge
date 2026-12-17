@@ -12,12 +12,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const FAKE_AGY = path.resolve(ROOT, "tools", "fake-agy.mjs");
+const FAKE_CLAUDE = path.resolve(ROOT, "tools", "fake-claude.mjs");
 const WIN = process.platform === "win32";
 const MAC = process.platform === "darwin";
 const TMP_ROOT = fs.realpathSync.native(os.tmpdir());
 const REAL_APPDATA = process.env.APPDATA ? path.resolve(process.env.APPDATA) : null;
 const REAL_LOCALAPPDATA = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
 const REAL_HOME = path.resolve(os.homedir());
+
+if (!fs.existsSync(FAKE_AGY) || !fs.existsSync(FAKE_CLAUDE)) {
+  console.error(`Safety abort: missing test double(s) under ${path.join(ROOT, "tools")}`);
+  process.exit(1);
+}
 
 let failures = 0;
 const good = (t) => console.log(`    \x1b[32m✓\x1b[0m ${t}`);
@@ -169,34 +176,114 @@ function makeTempRepo(caseName, { withGit = false } = {}) {
   return { caseDir, repoDir, fakeHome, fakeAppData, fakeLocalAppData, fakeAgy, fakeClaude, desktopFile };
 }
 
-function runSetup(ctx, { extraArgs = [], input = undefined } = {}) {
+// Build a clean child env: removes duplicate PATH/Path keys on Windows and strips real agy/claude directories.
+function buildSafeEnv(overrides = {}, { pathPrepend = null } = {}) {
+  const base = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (WIN && /^path$/i.test(k)) continue;
+    base[k] = v;
+  }
+  const cleanPath = sanitizePath(process.env.PATH);
+  const nextPath = pathPrepend ? `${pathPrepend}${path.delimiter}${cleanPath}` : cleanPath;
+  return {
+    ...base,
+    PATH: nextPath,
+    ...overrides,
+  };
+}
+
+function readNdjson(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function makeFakeNpm(baseDir) {
+  const binDir = path.join(baseDir, "fake-npm-bin");
+  assertUnderTmp("fakeNpmBin", binDir, tmpBase);
+  fs.mkdirSync(binDir, { recursive: true });
+  const scriptPath = path.join(binDir, "fake-npm.mjs");
+  const scriptCode = [
+    'import fs from "node:fs";',
+    'import path from "node:path";',
+    "const args = process.argv.slice(2);",
+    "const logFile = process.env.FAKE_NPM_LOG;",
+    "if (logFile) {",
+    "  fs.mkdirSync(path.dirname(logFile), { recursive: true });",
+    '  fs.appendFileSync(logFile, JSON.stringify({ ts: new Date().toISOString(), args, cwd: process.cwd(), mode: process.env.FAKE_NPM_MODE ?? "" }) + "\\n", "utf8");',
+    "}",
+    'const mode = process.env.FAKE_NPM_MODE || "ok";',
+    'if (mode === "ebusy") {',
+    '  process.stderr.write("npm error code EBUSY\\nnpm error syscall unlink\\nnpm error path node_modules/locked.node\\n");',
+    "  process.exit(1);",
+    "}",
+    'if (mode === "error") {',
+    '  process.stderr.write("npm error code ENOTFOUND\\nnpm error network request failed\\n");',
+    "  process.exit(1);",
+    "}",
+    'if (mode === "ok") {',
+    '  process.stdout.write("fake-npm: simulated ci ok\\n");',
+    "  process.exit(0);",
+    "}",
+    'process.stderr.write(`fake-npm: unexpected mode ${mode}\\n`);',
+    "process.exit(2);",
+    "",
+  ].join("\n");
+  fs.writeFileSync(scriptPath, scriptCode, "utf8");
+
+  const shimPath = path.join(binDir, WIN ? "npm.cmd" : "npm");
+  if (WIN) {
+    fs.writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(shimPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, "utf8");
+    fs.chmodSync(shimPath, 0o755);
+  }
+  return { binDir, shimPath };
+}
+
+function runSetup(ctx, { extraArgs = [], input = undefined, includeClaudeCode = false, agyPath = null, claudePath = null, extraEnv = {} } = {}) {
   const setupScript = path.join(ctx.repoDir, "setup.mjs");
   assertUnderTmp("setupScript", setupScript, tmpBase);
   assertUnderTmp("APPDATA", ctx.fakeAppData, tmpBase);
   assertUnderTmp("LOCALAPPDATA", ctx.fakeLocalAppData, tmpBase);
   assertUnderTmp("HOME", ctx.fakeHome, tmpBase);
   assertUnderTmp("desktopFile", ctx.desktopFile, tmpBase);
-  if (fs.existsSync(ctx.fakeAgy) || fs.existsSync(ctx.fakeClaude)) {
-    throw new Error("Safety abort: AGY_PATH/CLAUDE_PATH unexpectedly exist");
+
+  const resolvedAgy = agyPath ? path.resolve(agyPath) : ctx.fakeAgy;
+  const resolvedClaude = claudePath ? path.resolve(claudePath) : ctx.fakeClaude;
+  if (agyPath) {
+    if (resolvedAgy !== FAKE_AGY) throw new Error(`Safety abort: agyPath must be ${FAKE_AGY}, got ${resolvedAgy}`);
+  } else if (fs.existsSync(ctx.fakeAgy)) {
+    throw new Error("Safety abort: AGY_PATH unexpectedly exists");
+  }
+  if (claudePath) {
+    if (resolvedClaude !== FAKE_CLAUDE) throw new Error(`Safety abort: claudePath must be ${FAKE_CLAUDE}, got ${resolvedClaude}`);
+    if (!extraEnv.FAKE_CLAUDE_CONFIG) throw new Error("Safety abort: FAKE_CLAUDE_CONFIG must be set when using fake-claude");
+    assertUnderTmp("FAKE_CLAUDE_CONFIG", extraEnv.FAKE_CLAUDE_CONFIG, tmpBase);
+  } else if (fs.existsSync(ctx.fakeClaude)) {
+    throw new Error("Safety abort: CLAUDE_PATH unexpectedly exists");
   }
 
-  const env = {
-    ...process.env,
-    PATH: sanitizePath(process.env.PATH),
+  const env = buildSafeEnv({
     APPDATA: ctx.fakeAppData,
     LOCALAPPDATA: ctx.fakeLocalAppData,
     HOME: ctx.fakeHome,
     USERPROFILE: ctx.fakeHome,
-    AGY_PATH: ctx.fakeAgy,
-    CLAUDE_PATH: ctx.fakeClaude,
+    AGY_PATH: resolvedAgy,
+    CLAUDE_PATH: resolvedClaude,
     BRIDGE_DEPTH: "0",
-  };
+    ...extraEnv,
+  });
   const args = [
     setupScript,
     ...(extraArgs.length ? extraArgs : ["--yes"]),
     "--no-tools",
     "--no-install",
-    "--no-claude-code",
+    ...(includeClaudeCode ? [] : ["--no-claude-code"]),
     "--no-sample",
     "--no-test",
   ];
@@ -283,24 +370,39 @@ function makeTempUpdatePair(caseName, { withLock = false } = {}) {
   return { caseDir, bareDir, seedDir, repoDir, fakeHome, fakeAppData, fakeLocalAppData, fakeAgy, fakeClaude, desktopFile };
 }
 
-function runUpdate(ctx, { extraArgs = ["--yes"], input = undefined } = {}) {
+function runUpdate(ctx, { extraArgs = ["--yes"], input = undefined, pathPrepend = null, extraEnv = {} } = {}) {
   const setupScript = path.join(ctx.repoDir, "setup.mjs");
   assertUnderTmp("setupScript", setupScript, tmpBase);
   assertUnderTmp("APPDATA", ctx.fakeAppData, tmpBase);
   assertUnderTmp("LOCALAPPDATA", ctx.fakeLocalAppData, tmpBase);
   assertUnderTmp("HOME", ctx.fakeHome, tmpBase);
+  if (pathPrepend) assertUnderTmp("pathPrepend", pathPrepend, tmpBase);
 
-  const env = {
-    ...process.env,
-    PATH: sanitizePath(process.env.PATH),
-    APPDATA: ctx.fakeAppData,
-    LOCALAPPDATA: ctx.fakeLocalAppData,
-    HOME: ctx.fakeHome,
-    USERPROFILE: ctx.fakeHome,
-    AGY_PATH: ctx.fakeAgy,
-    CLAUDE_PATH: ctx.fakeClaude,
-    BRIDGE_DEPTH: "0",
-  };
+  const env = buildSafeEnv(
+    {
+      APPDATA: ctx.fakeAppData,
+      LOCALAPPDATA: ctx.fakeLocalAppData,
+      HOME: ctx.fakeHome,
+      USERPROFILE: ctx.fakeHome,
+      AGY_PATH: ctx.fakeAgy,
+      CLAUDE_PATH: ctx.fakeClaude,
+      BRIDGE_DEPTH: "0",
+      ...extraEnv,
+    },
+    { pathPrepend }
+  );
+
+  // Pre-flight guard: when running without --no-install via a fake npm bin, verify `npm` resolves to our shim first.
+  if (pathPrepend) {
+    const expectedShim = fs.realpathSync.native(path.join(pathPrepend, WIN ? "npm.cmd" : "npm"));
+    const probe = spawnSync(WIN ? "where" : "which", ["npm"], { env, encoding: "utf8", windowsHide: true });
+    const firstFound = (probe.stdout ?? "").split(/\r?\n/).find(Boolean)?.trim() ?? "";
+    const resolvedFound = firstFound && fs.existsSync(firstFound) ? fs.realpathSync.native(firstFound) : firstFound;
+    if (probe.status !== 0 || normCmp(resolvedFound) !== normCmp(expectedShim)) {
+      throw new Error(`Safety abort: npm resolved to "${resolvedFound}" instead of fake shim "${expectedShim}"`);
+    }
+  }
+
   return spawnSync(process.execPath, [setupScript, "--update", ...extraArgs], {
     cwd: ctx.repoDir,
     env,
@@ -360,7 +462,7 @@ async function cleanup() {
 
 try {
   // 1. Fresh install (no prior config) writes expected config files identically to factory behavior
-  await runCheck("[1/14] fresh install (no prior config) writes expected config files and shows version", async () => {
+  await runCheck("[1/18] fresh install (no prior config) writes expected config files and shows version", async () => {
     const ctx = makeTempRepo("case1-fresh");
     const r = runSetup(ctx);
     assert.equal(r.status, 0, `setup.mjs exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
@@ -400,7 +502,7 @@ try {
   });
 
   // 2. Existing non-default config with --yes changes nothing (identical bytes, no .bak)
-  await runCheck("[2/14] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
+  await runCheck("[2/18] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
     const ctx = makeTempRepo("case2-existing", { withGit: true });
     const customWork = path.join(ctx.caseDir, "my-custom-work");
     const customProjectsConfig = path.join(ctx.caseDir, "my-projects.json");
@@ -474,7 +576,7 @@ try {
   });
 
   // 3. Claude Desktop already has this bridge as "myboard" and "gemini" via a linked path + a foreign server
-  await runCheck("[3/14] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
+  await runCheck("[3/18] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
     const ctx = makeTempRepo("case3-desktop-alias", { withGit: true });
     // Pre-create work/board and work/projects so file-identity checks resolve both paths to the same directories.
     fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
@@ -523,7 +625,7 @@ try {
   });
 
   // 4. Foreign server named "gemini" -> bridge adds itself as "gemini-bridge"
-  await runCheck("[4/14] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
+  await runCheck("[4/18] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
     const ctx = makeTempRepo("case4-foreign-gemini", { withGit: true });
     const foreignGemini = { command: "unrelated-gemini-cli", args: ["--serve"] };
     writeJson(ctx.desktopFile, { mcpServers: { gemini: foreignGemini } });
@@ -546,7 +648,7 @@ try {
   });
 
   // 5. Interactive edit preserves unknown env vars, declines workspace switch, backs up only changed files, updates Desktop in place
-  await runCheck("[5/14] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
+  await runCheck("[5/18] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
     const ctx = makeTempRepo("case5-interactive", { withGit: true });
     const customWork = path.join(ctx.caseDir, "custom-work");
     const attemptedWork = path.join(ctx.caseDir, "attempted-other-work");
@@ -668,7 +770,7 @@ try {
   });
 
   // 6. Visible bridge version in bridge.mjs startup stderr and empty gemini_status
-  await runCheck("[6/14] bridge.mjs startup stderr and empty gemini_status show version from package.json", async () => {
+  await runCheck("[6/18] bridge.mjs startup stderr and empty gemini_status show version from package.json", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const ctx = makeTempRepo("case6-version");
@@ -705,7 +807,7 @@ try {
   });
 
   // 7. --update when already up to date reports up to date without modifying HEAD or files
-  await runCheck("[7/14] --update reports up to date without changes when remote has no new commits", async () => {
+  await runCheck("[7/18] --update reports up to date without changes when remote has no new commits", async () => {
     const ctx = makeTempUpdatePair("case7-uptodate");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
 
@@ -717,7 +819,7 @@ try {
   });
 
   // 8. --update shows new version & CHANGELOG section, respects cancel, then fast-forwards and runs selftest
-  await runCheck("[8/14] --update previews new version + CHANGELOG, fast-forwards, runs selftest, reminds restart", async () => {
+  await runCheck("[8/18] --update previews new version + CHANGELOG, fast-forwards, runs selftest, reminds restart", async () => {
     const ctx = makeTempUpdatePair("case8-advance");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     const newHead = bumpSeedRelease(ctx.seedDir, {
@@ -751,7 +853,7 @@ try {
   });
 
   // 9. --update preserves config/mcp-servers.json and config/projects.json and warns on external BRIDGE_WORK_DIR
-  await runCheck("[9/14] --update leaves config intact and warns external BRIDGE_WORK_DIR when PROTOCOL/templates change", async () => {
+  await runCheck("[9/18] --update leaves config intact and warns external BRIDGE_WORK_DIR when PROTOCOL/templates change", async () => {
     const ctx = makeTempUpdatePair("case9-config-intact");
     const extWork = path.join(ctx.caseDir, "external-work");
     fs.mkdirSync(path.join(extWork, "board", "tasks"), { recursive: true });
@@ -818,7 +920,7 @@ try {
   });
 
   // 10. --update rejects uncommitted changes in tracked files without touching anything
-  await runCheck("[10/14] --update rejects uncommitted changes in tracked files without touching anything", async () => {
+  await runCheck("[10/18] --update rejects uncommitted changes in tracked files without touching anything", async () => {
     const ctx = makeTempUpdatePair("case10-dirty");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     bumpSeedRelease(ctx.seedDir, {
@@ -839,7 +941,7 @@ try {
   });
 
   // 11. --update rejects diverged branches (local commit + remote commit) without touching anything
-  await runCheck("[11/14] --update rejects diverged branches without touching anything", async () => {
+  await runCheck("[11/18] --update rejects diverged branches without touching anything", async () => {
     const ctx = makeTempUpdatePair("case11-diverged");
     bumpSeedRelease(ctx.seedDir, {
       newVersion: "1.2.0",
@@ -859,7 +961,7 @@ try {
   });
 
   // 12. --update without git (or without origin remote) prints ZIP manual update message
-  await runCheck("[12/14] --update without git (and git init without origin) prints ZIP update guidance", async () => {
+  await runCheck("[12/18] --update without git (and git init without origin) prints ZIP update guidance", async () => {
     const noGit = makeTempRepo("case12-nogit", { withGit: false });
     const r1 = runUpdate(noGit);
     assert.notEqual(r1.status, 0, "update must fail without git");
@@ -875,7 +977,7 @@ try {
   });
 
   // 13. --update announces npm ci when package-lock.json changes (using --no-install to avoid real npm/network)
-  await runCheck("[13/14] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
+  await runCheck("[13/18] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
     const ctx = makeTempUpdatePair("case13-lockfile", { withLock: true });
     const newHead = bumpSeedRelease(ctx.seedDir, {
       newVersion: "1.2.0",
@@ -899,7 +1001,7 @@ try {
   });
 
   // 14. BRIDGE_WORKTREES_DIR: offered interactively, written to config, and preserved on --yes and interactive re-runs
-  await runCheck("[14/14] BRIDGE_WORKTREES_DIR offered interactively and preserved with --yes and re-runs", async () => {
+  await runCheck("[14/18] BRIDGE_WORKTREES_DIR offered interactively and preserved with --yes and re-runs", async () => {
     const ctx = makeTempRepo("case14-worktrees-dir", { withGit: true });
     const customWorktrees = path.join(ctx.caseDir, "custom-worktrees");
     assertUnderTmp("customWorktrees", customWorktrees, tmpBase);
@@ -956,6 +1058,316 @@ try {
     assert.equal(mcp3.mcpServers.gemini.env.AGY_MINUTES, "30");
     assert.equal(mcp3.mcpServers.gemini.env.BRIDGE_WORKTREES_DIR, customWorktrees, "BRIDGE_WORKTREES_DIR must be preserved on Enter");
     return "set interactively, preserved byte-identical with --yes and on interactive Enter";
+  });
+
+  // 15. Claude Code CLI (with fake-claude.mjs): update existing bridge entry (remove + add-json), leave identical untouched, add -bridge on foreign conflict
+  await runCheck("[15/18] Claude Code CLI: update via remove+add-json, unchanged untouched, foreign -> gemini-bridge", async () => {
+    const ctx = makeTempRepo("case15-claude-cli", { withGit: true });
+    fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
+    fs.mkdirSync(path.join(ctx.repoDir, "work", "projects"), { recursive: true });
+
+    const claudeJson = path.join(ctx.fakeHome, ".claude.json");
+    const claudeLog = path.join(ctx.caseDir, "fake-claude.ndjson");
+    const boardDef = {
+      command: process.execPath,
+      args: [
+        path.join(ctx.repoDir, "node_modules", "@modelcontextprotocol", "server-filesystem", "dist", "index.js"),
+        path.join(ctx.repoDir, "work", "board"),
+        path.join(ctx.repoDir, "work", "projects"),
+      ],
+    };
+    const desiredGemini = {
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: { AGY_MODE: "auto", AGY_MINUTES: "45" },
+    };
+    const outdatedGemini = {
+      type: "stdio",
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: { AGY_MODE: "accept-edits", AGY_MINUTES: "20" },
+    };
+    writeJson(path.join(ctx.repoDir, "config", "mcp-servers.json"), {
+      mcpServers: {
+        board: boardDef,
+        gemini: desiredGemini,
+        claude: { command: process.execPath, args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "claude"], env: { CLAUDE_MINUTES: "10" } },
+      },
+    });
+    writeJson(claudeJson, {
+      numStartups: 7,
+      mcpServers: {
+        board: { type: "stdio", ...boardDef },
+        gemini: outdatedGemini,
+      },
+    });
+
+    // Verify fake-claude reproduces Claude Code 2.1.183 refusing duplicate add-json.
+    const dupProbe = spawnSync(
+      process.execPath,
+      [FAKE_CLAUDE, "mcp", "add-json", "--scope", "user", "gemini", JSON.stringify({ type: "stdio", ...desiredGemini })],
+      { env: buildSafeEnv({ FAKE_CLAUDE_CONFIG: claudeJson }), encoding: "utf8", windowsHide: true }
+    );
+    assert.equal(dupProbe.status, 1, "fake-claude must reject add-json on existing server name with exit 1");
+    assert.match(dupProbe.stderr, /MCP server gemini already exists in user config/, `unexpected duplicate error:\n${dupProbe.stderr}`);
+
+    // Subcheck A: board is identical (untouched), gemini differs -> user answers 'y' -> remove + add-json succeeds.
+    const answersUpdate = [
+      "y", // Continue anyway without agy
+      "y", // Keep the current configuration?
+      "y", // Also register "board" and "gemini" in the Claude Code CLI (user scope)?
+      "y", // Update "gemini" in the Claude Code CLI?
+    ].join("\n") + "\n";
+    const rA = runSetup(ctx, {
+      extraArgs: ["--interactive", "--timeout=0", "--no-desktop"],
+      input: answersUpdate,
+      includeClaudeCode: true,
+      claudePath: FAKE_CLAUDE,
+      extraEnv: { FAKE_CLAUDE_CONFIG: claudeJson, FAKE_CLAUDE_LOG: claudeLog },
+    });
+    assert.equal(rA.status, 0, `setup.mjs exited ${rA.status}:\n${rA.stdout}\n${rA.stderr}`);
+    assert.match(rA.stdout, /"board" is already configured for this bridge \(no changes\)/, `board should be untouched:\n${rA.stdout}`);
+    assert.match(rA.stdout, /Updated "gemini" in the Claude Code CLI \(remove \+ add-json\)/, `missing update confirmation:\n${rA.stdout}`);
+
+    const logA = readNdjson(claudeLog);
+    const mcpCallsA = logA.filter((e) => e.args[0] === "mcp");
+    assert.equal(mcpCallsA.length, 2, `expected exactly remove + add-json, got: ${JSON.stringify(mcpCallsA)}`);
+    assert.deepEqual(mcpCallsA[0].args, ["mcp", "remove", "--scope", "user", "gemini"], "first call must remove existing gemini");
+    assert.equal(mcpCallsA[1].args[1], "add-json");
+    assert.equal(mcpCallsA[1].args[4], "gemini");
+
+    const cfgAfterA = readJson(claudeJson);
+    assert.equal(cfgAfterA.numStartups, 7, "other ~/.claude.json fields must be preserved");
+    assert.deepEqual(cfgAfterA.mcpServers.gemini.env, { AGY_MODE: "auto", AGY_MINUTES: "45" }, "gemini env must be updated");
+    assert.deepEqual(cfgAfterA.mcpServers.board, { type: "stdio", ...boardDef }, "board must stay untouched");
+
+    const getA = spawnSync(process.execPath, [FAKE_CLAUDE, "mcp", "get", "gemini"], {
+      env: buildSafeEnv({ FAKE_CLAUDE_CONFIG: claudeJson }),
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(getA.status, 0, `fake-claude mcp get gemini failed:\n${getA.stderr}`);
+    assert.match(getA.stdout, /AGY_MINUTES=45/);
+    assert.match(getA.stdout, /AGY_MODE=auto/);
+
+    // Subcheck B: re-run with both board and gemini already matching -> 0 mcp calls.
+    fs.rmSync(claudeLog, { force: true });
+    const answersNoop = [
+      "y", // Continue anyway without agy
+      "y", // Keep the current configuration?
+      "y", // Also register in Claude Code CLI?
+    ].join("\n") + "\n";
+    const rB = runSetup(ctx, {
+      extraArgs: ["--interactive", "--timeout=0", "--no-desktop"],
+      input: answersNoop,
+      includeClaudeCode: true,
+      claudePath: FAKE_CLAUDE,
+      extraEnv: { FAKE_CLAUDE_CONFIG: claudeJson, FAKE_CLAUDE_LOG: claudeLog },
+    });
+    assert.equal(rB.status, 0, `noop setup exited ${rB.status}:\n${rB.stdout}\n${rB.stderr}`);
+    assert.match(rB.stdout, /"gemini" is already configured for this bridge \(no changes\)/);
+    assert.equal(readNdjson(claudeLog).filter((e) => e.args[0] === "mcp").length, 0, "matching servers must trigger 0 mcp calls");
+
+    // Subcheck C: foreign server owns "gemini" -> decline replace, accept "gemini-bridge" -> add-json only, foreign intact.
+    fs.rmSync(claudeLog, { force: true });
+    const foreignGemini = { type: "stdio", command: "unrelated-gemini-cli", args: ["--serve"] };
+    writeJson(claudeJson, { mcpServers: { board: { type: "stdio", ...boardDef }, gemini: foreignGemini } });
+    const answersForeign = [
+      "y", // Continue anyway without agy
+      "y", // Keep the current configuration?
+      "y", // Also register in Claude Code CLI?
+      "n", // A different "gemini" server is already configured... Replace it?
+      "y", // Add it as "gemini-bridge" instead?
+    ].join("\n") + "\n";
+    const rC = runSetup(ctx, {
+      extraArgs: ["--interactive", "--timeout=0", "--no-desktop"],
+      input: answersForeign,
+      includeClaudeCode: true,
+      claudePath: FAKE_CLAUDE,
+      extraEnv: { FAKE_CLAUDE_CONFIG: claudeJson, FAKE_CLAUDE_LOG: claudeLog },
+    });
+    assert.equal(rC.status, 0, `foreign setup exited ${rC.status}:\n${rC.stdout}\n${rC.stderr}`);
+    const mcpCallsC = readNdjson(claudeLog).filter((e) => e.args[0] === "mcp");
+    assert.equal(mcpCallsC.length, 1, `foreign fallback should issue only add-json (no remove), got: ${JSON.stringify(mcpCallsC)}`);
+    assert.equal(mcpCallsC[0].args[1], "add-json");
+    assert.equal(mcpCallsC[0].args[4], "gemini-bridge");
+    const cfgAfterC = readJson(claudeJson);
+    assert.deepEqual(cfgAfterC.mcpServers.gemini, foreignGemini, "foreign gemini server must stay intact");
+    assert.equal(cfgAfterC.mcpServers["gemini-bridge"].args[0], path.join(ctx.repoDir, "tools", "bridge.mjs"));
+    return "remove+add-json updated gemini, unchanged skipped, foreign kept with gemini-bridge added";
+  });
+
+  // 16. Claude Code CLI update errors: remove failure aborts safely; add-json failure after remove warns clearly
+  await runCheck("[16/18] Claude Code CLI errors: failed remove stops safely; failed add-json warns server is removed", async () => {
+    const ctx = makeTempRepo("case16-claude-cli-errors", { withGit: true });
+    fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
+    fs.mkdirSync(path.join(ctx.repoDir, "work", "projects"), { recursive: true });
+
+    const claudeJson = path.join(ctx.fakeHome, ".claude.json");
+    const claudeLog = path.join(ctx.caseDir, "fake-claude-err.ndjson");
+    const boardDef = {
+      command: process.execPath,
+      args: [
+        path.join(ctx.repoDir, "node_modules", "@modelcontextprotocol", "server-filesystem", "dist", "index.js"),
+        path.join(ctx.repoDir, "work", "board"),
+        path.join(ctx.repoDir, "work", "projects"),
+      ],
+    };
+    const desiredGemini = {
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: { AGY_MODE: "auto", AGY_MINUTES: "50" },
+    };
+    const outdatedGemini = {
+      type: "stdio",
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: { AGY_MODE: "accept-edits", AGY_MINUTES: "20" },
+    };
+    writeJson(path.join(ctx.repoDir, "config", "mcp-servers.json"), {
+      mcpServers: {
+        board: boardDef,
+        gemini: desiredGemini,
+        claude: { command: process.execPath, args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "claude"], env: { CLAUDE_MINUTES: "10" } },
+      },
+    });
+
+    const answers = ["y", "y", "y", "y"].join("\n") + "\n";
+
+    // Subcheck A: remove fails -> add-json is NOT called, old entry stays intact.
+    writeJson(claudeJson, { mcpServers: { board: { type: "stdio", ...boardDef }, gemini: outdatedGemini } });
+    const rRmFail = runSetup(ctx, {
+      extraArgs: ["--interactive", "--timeout=0", "--no-desktop"],
+      input: answers,
+      includeClaudeCode: true,
+      claudePath: FAKE_CLAUDE,
+      extraEnv: { FAKE_CLAUDE_CONFIG: claudeJson, FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_FAIL_REMOVE: "gemini" },
+    });
+    assert.equal(rRmFail.status, 0, `setup exited ${rRmFail.status}:\n${rRmFail.stdout}\n${rRmFail.stderr}`);
+    assert.match(rRmFail.stdout, /Could not remove existing "gemini".*update skipped/i, `missing remove-failure warning:\n${rRmFail.stdout}`);
+    const callsRmFail = readNdjson(claudeLog).filter((e) => e.args[0] === "mcp");
+    assert.equal(callsRmFail.length, 1, `must stop after remove failure (no add-json), got: ${JSON.stringify(callsRmFail)}`);
+    assert.equal(callsRmFail[0].args[1], "remove");
+    assert.deepEqual(readJson(claudeJson).mcpServers.gemini, outdatedGemini, "existing entry must remain intact when remove fails");
+
+    // Subcheck B: remove succeeds, then add-json fails -> clear warning that server is removed + snippet hint.
+    fs.rmSync(claudeLog, { force: true });
+    writeJson(claudeJson, { mcpServers: { board: { type: "stdio", ...boardDef }, gemini: outdatedGemini } });
+    const rAddFail = runSetup(ctx, {
+      extraArgs: ["--interactive", "--timeout=0", "--no-desktop"],
+      input: answers,
+      includeClaudeCode: true,
+      claudePath: FAKE_CLAUDE,
+      extraEnv: { FAKE_CLAUDE_CONFIG: claudeJson, FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_FAIL_ADD: "gemini" },
+    });
+    assert.equal(rAddFail.status, 0, `setup exited ${rAddFail.status}:\n${rAddFail.stdout}\n${rAddFail.stderr}`);
+    assert.match(rAddFail.stdout, /Removed "gemini".*currently removed/i, `missing removed-state warning:\n${rAddFail.stdout}`);
+    assert.match(rAddFail.stdout, /claude mcp add-json --scope user gemini/i, `missing manual add-json hint:\n${rAddFail.stdout}`);
+    assert.match(rAddFail.stdout, /config\/claude-desktop\.snippet\.json/, `missing snippet reference:\n${rAddFail.stdout}`);
+    const callsAddFail = readNdjson(claudeLog).filter((e) => e.args[0] === "mcp");
+    assert.deepEqual(callsAddFail.map((c) => c.args[1]), ["remove", "add-json"]);
+    assert.equal(readJson(claudeJson).mcpServers.gemini, undefined, "gemini should be absent after failed re-add");
+    return "remove failure stopped safely; post-remove add-json failure warned with manual snippet hint";
+  });
+
+  // 17. agy login step with fake-agy.mjs: signed in prints account & switch hint; signed out without TTY prints login warning
+  await runCheck("[17/18] agy login step (fake-agy.mjs): signed-in account + switch hint, signed-out warning", async () => {
+    // Subcheck A: signed in
+    const ctxIn = makeTempRepo("case17-agy-signed-in", { withGit: true });
+    const logIn = path.join(ctxIn.caseDir, "fake-agy-in.ndjson");
+    const rIn = runSetup(ctxIn, {
+      extraArgs: ["--yes", "--no-desktop"],
+      agyPath: FAKE_AGY,
+      extraEnv: { FAKE_AGY_LOG: logIn },
+    });
+    assert.equal(rIn.status, 0, `signed-in setup exited ${rIn.status}:\n${rIn.stdout}\n${rIn.stderr}`);
+    assert.match(rIn.stdout, /agy is signed in \(Signed in: fake-user@example\.test \(offline test stub\)\)/, `missing signed-in account:\n${rIn.stdout}`);
+    assert.match(rIn.stdout, /gemini-account\.cmd/, `missing gemini-account.cmd hint:\n${rIn.stdout}`);
+    assert.match(rIn.stdout, /agy logout.*agy login/, `missing agy logout + agy login hint:\n${rIn.stdout}`);
+    const callsIn = readNdjson(logIn).map((e) => e.args);
+    assert.ok(callsIn.some((a) => a[0] === "login" && a.includes("--status")), `expected login --status call: ${JSON.stringify(callsIn)}`);
+    assert.ok(!callsIn.some((a) => a[0] === "login" && !a.includes("--status")), "must not run interactive agy login when signed in");
+
+    // Subcheck B: signed out without a terminal (--yes)
+    const ctxOut = makeTempRepo("case17-agy-signed-out", { withGit: true });
+    const logOut = path.join(ctxOut.caseDir, "fake-agy-out.ndjson");
+    const rOut = runSetup(ctxOut, {
+      extraArgs: ["--yes", "--no-desktop"],
+      agyPath: FAKE_AGY,
+      extraEnv: { FAKE_AGY_LOG: logOut, FAKE_AGY_LOGIN_STATUS: "signed-out" },
+    });
+    assert.equal(rOut.status, 0, `signed-out setup exited ${rOut.status}:\n${rOut.stdout}\n${rOut.stderr}`);
+    assert.match(rOut.stdout, /agy is not signed in: run `agy login` in a terminal/i, `missing sign-in warning:\n${rOut.stdout}`);
+    assert.doesNotMatch(rOut.stdout, /gemini-account\.cmd/, `must not show account-switch hint when signed out:\n${rOut.stdout}`);
+    const callsOut = readNdjson(logOut).map((e) => e.args);
+    assert.ok(callsOut.some((a) => a[0] === "login" && a.includes("--status")), `expected login --status call: ${JSON.stringify(callsOut)}`);
+    assert.ok(!callsOut.some((a) => a[0] === "login" && !a.includes("--status")), "must not launch interactive agy login without terminal");
+    return "signed-in account + switch hint verified; signed-out non-TTY warning verified";
+  });
+
+  // 18. --update with fake npm in temp PATH (without --no-install): EBUSY, generic error, and success
+  await runCheck("[18/18] --update with fake npm (no --no-install): EBUSY guidance, generic error, and success", async () => {
+    const setupLockUpdate = (caseName) => {
+      const ctx = makeTempUpdatePair(caseName, { withLock: true });
+      bumpSeedRelease(ctx.seedDir, {
+        newVersion: "1.2.0",
+        changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Updated package-lock.json.",
+        extraEdits: (dir) => {
+          writeJson(path.join(dir, "package-lock.json"), {
+            name: "claude-gemini-mcp-bridge",
+            version: "1.2.0",
+            lockfileVersion: 3,
+            packages: { "": { version: "1.2.0" } },
+          });
+        },
+      });
+      const fakeNpm = makeFakeNpm(ctx.caseDir);
+      const npmLog = path.join(ctx.caseDir, "fake-npm.ndjson");
+      return { ctx, fakeNpm, npmLog };
+    };
+
+    // Subcheck A: EBUSY -> quit Claude Desktop message, exit 1
+    const a = setupLockUpdate("case18-npm-ebusy");
+    const rA = runUpdate(a.ctx, {
+      extraArgs: ["--yes", "--no-test"],
+      pathPrepend: a.fakeNpm.binDir,
+      extraEnv: { FAKE_NPM_MODE: "ebusy", FAKE_NPM_LOG: a.npmLog },
+    });
+    assert.equal(rA.status, 1, `EBUSY update should exit 1, got ${rA.status}:\n${rA.stdout}\n${rA.stderr}`);
+    assert.match(rA.stdout + rA.stderr, /EBUSY\/EPERM/i, `missing EBUSY/EPERM message:\n${rA.stdout}\n${rA.stderr}`);
+    assert.match(rA.stdout + rA.stderr, /Quit Claude Desktop completely/i, `missing Claude Desktop quit guidance:\n${rA.stdout}`);
+    const logA = readNdjson(a.npmLog);
+    assert.equal(logA.length, 1, "fake npm must be called once for EBUSY case");
+    assert.deepEqual(logA[0].args, ["ci", "--no-audit", "--no-fund", "--loglevel=error"]);
+
+    // Subcheck B: generic error -> generic connection/proxy message, exit 1
+    const b = setupLockUpdate("case18-npm-error");
+    const rB = runUpdate(b.ctx, {
+      extraArgs: ["--yes", "--no-test"],
+      pathPrepend: b.fakeNpm.binDir,
+      extraEnv: { FAKE_NPM_MODE: "error", FAKE_NPM_LOG: b.npmLog },
+    });
+    assert.equal(rB.status, 1, `generic npm error should exit 1, got ${rB.status}:\n${rB.stdout}\n${rB.stderr}`);
+    assert.match(rB.stdout + rB.stderr, /npm ci failed\. Check your connection or proxy/i, `missing generic npm error:\n${rB.stdout}`);
+    assert.doesNotMatch(rB.stdout + rB.stderr, /Quit Claude Desktop completely/i, `generic error must not show EBUSY message:\n${rB.stdout}`);
+    const logB = readNdjson(b.npmLog);
+    assert.equal(logB.length, 1, "fake npm must be called once for generic error case");
+    assert.deepEqual(logB[0].args, ["ci", "--no-audit", "--no-fund", "--loglevel=error"]);
+
+    // Subcheck C: success -> proceeds without --no-install through selftest, exit 0
+    const c = setupLockUpdate("case18-npm-ok");
+    const rC = runUpdate(c.ctx, {
+      extraArgs: ["--yes"],
+      pathPrepend: c.fakeNpm.binDir,
+      extraEnv: { FAKE_NPM_MODE: "ok", FAKE_NPM_LOG: c.npmLog },
+    });
+    assert.equal(rC.status, 0, `success update exited ${rC.status}:\n${rC.stdout}\n${rC.stderr}`);
+    assert.match(rC.stdout, /Dependencies updated in node_modules\//, `missing success npm ci confirmation:\n${rC.stdout}`);
+    assert.match(rC.stdout, /All checks passed/i, `expected selftest to run after fake npm ci:\n${rC.stdout}`);
+    const logC = readNdjson(c.npmLog);
+    assert.equal(logC.length, 1, "fake npm must be called once for ok case");
+    assert.deepEqual(logC[0].args, ["ci", "--no-audit", "--no-fund", "--loglevel=error"]);
+    return "EBUSY -> quit Desktop, generic error -> proxy hint, ok -> continued through selftest";
   });
 } finally {
   await cleanup();

@@ -122,7 +122,12 @@ async function confirm(question, def = true) {
 }
 
 function run(cmd, args, opts = {}) {
-  return spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, ...opts });
+  const isNodeScript = /\.m?js$/i.test(cmd);
+  return spawnSync(isNodeScript ? process.execPath : cmd, isNodeScript ? [cmd, ...args] : args, {
+    encoding: "utf8",
+    windowsHide: true,
+    ...opts,
+  });
 }
 
 // A fixed command line (never user input) through cmd.exe, for npm and other .cmd shims. Done by hand instead of
@@ -1120,6 +1125,7 @@ else if (await confirm("Also register \"board\" and \"gemini\" in the Claude Cod
   for (const name of ["board", "gemini"]) {
     const matches = findBridgeServers(claudeServers, name);
     let key = name;
+    let replacing = false;
     if (matches.length) {
       key = matches.includes(name) ? name : matches[0];
       if (serversEquivalent(claudeServers[key], servers[name])) {
@@ -1132,8 +1138,11 @@ else if (await confirm("Also register \"board\" and \"gemini\" in the Claude Cod
         info(`Keeping "${key}" as is.`);
         continue;
       }
+      replacing = true;
     } else if (claudeServers[name]) {
-      if (!(await confirm(`A different "${name}" server is already configured in the Claude Code CLI. Replace it?`, false))) {
+      if (await confirm(`A different "${name}" server is already configured in the Claude Code CLI. Replace it?`, false)) {
+        replacing = true;
+      } else {
         key = `${name}-bridge`;
         if (claudeServers[key]) {
           warn(`"${name}" and "${key}" are both taken in the Claude Code CLI: left as they were.`);
@@ -1145,9 +1154,29 @@ else if (await confirm("Also register \"board\" and \"gemini\" in the Claude Cod
         }
       }
     }
+    if (replacing) {
+      // `claude mcp add-json` refuses to overwrite an existing server name (code 1), so remove it first.
+      const rm = run(claude, ["mcp", "remove", "--scope", "user", key]);
+      if (rm.status !== 0) {
+        const detail = (rm.stderr || rm.stdout || "").trim().split(/\r?\n/)[0];
+        warn(
+          `Could not remove existing "${key}" in the Claude Code CLI${detail ? ` (${detail})` : ""}: update skipped so the current entry stays intact.`
+        );
+        continue;
+      }
+    }
     const r = run(claude, ["mcp", "add-json", "--scope", "user", key, JSON.stringify({ type: "stdio", ...servers[name] })]);
-    if (r.status === 0) good(`claude mcp add-json ${key}`);
-    else warn(`Could not add "${key}" (${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}). Add it by hand with \`claude mcp add-json\`.`);
+    if (r.status === 0) {
+      good(replacing ? `Updated "${key}" in the Claude Code CLI (remove + add-json).` : `claude mcp add-json ${key}`);
+    } else {
+      const detail = (r.stderr || r.stdout || "").trim().split(/\r?\n/)[0];
+      if (replacing) {
+        bad(`Removed "${key}" from the Claude Code CLI, but re-adding it failed${detail ? ` (${detail})` : ""}: "${key}" is currently removed.`);
+        info(`Re-add it by hand with \`claude mcp add-json --scope user ${key} '<json>'\` (the server JSON is in config/claude-desktop.snippet.json).`);
+      } else {
+        warn(`Could not add "${key}"${detail ? ` (${detail})` : ""}. Add it by hand with \`claude mcp add-json\` (see config/claude-desktop.snippet.json).`);
+      }
+    }
   }
 }
 

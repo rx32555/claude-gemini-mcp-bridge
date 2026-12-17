@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CONTRIBUTING.md` covering local setup, offline test suites (`npm test`), project rules, contribution workflow, and release steps.
 - `SECURITY.md` with private vulnerability reporting instructions, scope, and credential-handling guidance.
 - GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
+- Offline test double for the Claude Code CLI (`tools/fake-claude.mjs`) and expanded offline tests: `tools/setup-test.mjs` now covers Claude Code CLI updates (`remove` + `add-json`), unchanged/foreign entries, `remove`/`add-json` failure handling, `agy login --status` signed-in and non-interactive signed-out flows (via `tools/fake-agy.mjs`), and `setup.mjs --update` with a temporary fake `npm` (EBUSY, generic error, and success without `--no-install`); `tools/fake-agy.mjs` accepts `afterStepsDelayMs` and `tools/cycle-test.mjs` verifies that `gemini_wait`'s "still running" reply includes real tool progress lines and `💬` narration.
 
 ### Changed
 - `tools/board.mjs --check` (`tools/check-board.mjs`) now treats custom header fields declared in the workspace's `board/templates/{task,result,review}.md` as known fields (no warnings), while still flagging misspelled fields resembling built-in bridge fields.
@@ -36,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `tools/worktree.mjs merge` failed with "Committer identity unknown" on machines (and CI runners) without a git identity: `git merge --squash` now gets the same fallback identity as the worktree commit.
+- `setup.mjs` failed when updating or replacing an existing MCP server in the Claude Code CLI because `claude mcp add-json` rejects an already-registered server name with code `1`: it now runs `claude mcp remove --scope user <key>` before `add-json`, stops without adding if `remove` fails, and clearly warns with manual re-add instructions (`config/claude-desktop.snippet.json`) if `add-json` fails after removal. `setup.mjs`'s `run()` also launches `.mjs`/`.js` scripts with Node (matching `tools/bridge.mjs`).
 
 ## [1.1.0] - 2026-12-17
 

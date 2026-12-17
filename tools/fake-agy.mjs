@@ -10,11 +10,12 @@
 //   node fake-agy.mjs login --status
 //
 // Environment variables:
-//   FAKE_AGY_SCENARIO  Optional path to a JSON file describing what this run should do:
-//                      { writes, commands, messages, events, delayMs, status, response, error, usage, exitCode,
-//                        denied_actions, stderr, logEnv }
-//   FAKE_AGY_LOG       Optional path to an NDJSON file where each invocation appends { ts, args, cwd, env }.
-//   FAKE_AGY_USAGE     Optional path to a file returned by `usage` (plain text, or JSON { stdout, stderr, exitCode }).
+//   FAKE_AGY_SCENARIO      Optional path to a JSON file describing what this run should do:
+//                          { writes, commands, messages, events, delayMs, afterStepsDelayMs, status, response, error,
+//                            usage, exitCode, denied_actions, stderr, logEnv }
+//   FAKE_AGY_LOG           Optional path to an NDJSON file where each invocation appends { ts, args, cwd, env }.
+//   FAKE_AGY_USAGE         Optional path to a file returned by `usage` (plain text, or JSON { stdout, stderr, exitCode }).
+//   FAKE_AGY_LOGIN_STATUS  Optional override for `login --status`: "signed-out"/"0" exits 1; any other string prints it and exits 0.
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -151,7 +152,12 @@ if (sub === "usage") {
   process.exit(0);
 }
 if (sub === "login" && argv.includes("--status")) {
-  console.log("Signed in: fake-user@example.test (offline test stub)");
+  const override = process.env.FAKE_AGY_LOGIN_STATUS;
+  if (override === "signed-out" || override === "0" || override === "false") {
+    console.error("Not signed in (offline test stub)");
+    process.exit(1);
+  }
+  console.log(override || "Signed in: fake-user@example.test (offline test stub)");
   process.exit(0);
 }
 if (sub === "--version" || sub === "-V") {
@@ -326,6 +332,9 @@ for (const raw of Array.isArray(scenario.commands) ? scenario.commands : []) {
 if (opts.outputFormat === "stream-json") {
   for (const ev of Array.isArray(scenario.events) ? scenario.events : []) emitLine(ev);
 }
+
+const afterStepsDelayMs = Number(scenario.afterStepsDelayMs ?? scenario.after_steps_delay_ms ?? 0);
+if (afterStepsDelayMs > 0) await sleep(afterStepsDelayMs);
 
 const status = scenario.status ?? "SUCCESS";
 const durationSeconds = Math.max(0.01, (Date.now() - startedAt) / 1000);

@@ -83,6 +83,12 @@ Things learned while building and using the bridge. Versions matter: these were 
 - Claude Desktop starts the MCP servers when it opens and keeps them while it runs: **after changing
   `tools/bridge.mjs`, quit Claude Desktop completely (also from the tray) and open it again**. Changes to
   `config/projects.json` are read on each delegation and need no restart.
+- **`claude mcp add-json` does not overwrite an existing server** (observed with Claude Code 2.1.183): calling
+  `claude mcp add-json --scope user <name> <json>` when `<name>` already exists responds
+  `MCP server <name> already exists in user config` and exits with code `1`. When `setup.mjs` updates or replaces an
+  existing server in the Claude Code CLI, it runs `claude mcp remove --scope user <key>` first and only then calls
+  `add-json`; if `remove` fails it stops without modifying the entry, and if `add-json` fails after removal it warns
+  clearly that `<key>` is now removed and points to `config/claude-desktop.snippet.json` to re-add it by hand.
 
 ## Windows shells
 
@@ -188,14 +194,22 @@ Things learned while building and using the bridge. Versions matter: these were 
   quota, or network access. They reset `BRIDGE_DEPTH=0` so they also pass when run by an agent launched by the bridge,
   and override `AGY_PATH` / `CLAUDE_PATH` (and `APPDATA` / `LOCALAPPDATA` / `HOME` / `USERPROFILE` in `setup-test.mjs`)
   so the real CLIs and real user configs are never touched.
-- When `AGY_PATH` or `CLAUDE_PATH` ends in `.mjs` or `.js`, `tools/bridge.mjs` spawns it with `process.execPath` instead
-  of directly, so the test double runs without a shell on Windows, macOS, and Linux.
+- When `AGY_PATH` or `CLAUDE_PATH` ends in `.mjs` or `.js`, both `tools/bridge.mjs` and `setup.mjs` spawn it with
+  `process.execPath` instead of directly, so the test doubles run without a shell on Windows, macOS, and Linux.
 - **What `tools/fake-agy.mjs` imitates:** headless `agy -p` flags (`--output-format text|json|stream-json`,
   `--print-timeout`, `--mode`, `--model`, `--dangerously-skip-permissions`, `--sandbox`), `stream-json` events (`init`,
   `step_update` for `write_file`, `run_command`, and `agent_response` with chunked `text_delta` via scenario `messages`,
   plus `result` with `usage`), fixed model-list validation with `agy`'s error shape (`status: "ERROR"`, exit code `1`),
-  fixed `models` / `usage` / `login --status` subcommands, scenario-driven file writes, delays, errors, and invocation
+  fixed `models` / `usage` / `login --status` subcommands (configurable via `FAKE_AGY_USAGE` and `FAKE_AGY_LOGIN_STATUS`),
+  scenario-driven file writes, pre-step (`delayMs`) and post-step (`afterStepsDelayMs`) delays, errors, and invocation
   logging (`FAKE_AGY_LOG`).
+- **What `tools/fake-claude.mjs` imitates:** `claude --version`, `claude mcp add-json --scope user <name> <json>`
+  (refusing existing names with `MCP server <name> already exists in user config` and exit code `1`),
+  `claude mcp remove --scope user <name>`, and `claude mcp get <name>`, persisting servers in a temporary JSON file
+  (`FAKE_CLAUDE_CONFIG`, required so a real `~/.claude.json` is never touched) with optional failure injection
+  (`FAKE_CLAUDE_FAIL_REMOVE`, `FAKE_CLAUDE_FAIL_ADD`) and invocation logging (`FAKE_CLAUDE_LOG`). `tools/setup-test.mjs`
+  also creates a temporary `npm` shim (`npm.cmd` on Windows, executable `npm` on POSIX) prepended to `PATH` to test
+  `setup.mjs --update`'s `npm ci` handling (EBUSY, generic error, success) without running real `npm`.
 - **What it does not imitate:** real LLM reasoning, real `agy` runtime/OS quirks (`--mode plan` outside-folder denial,
   `--disable-slash-commands`, Windows permission prompts, `--sandbox`), actual shell command execution (commands are only
   reported as `run_command` events), OAuth login/tokens, or live network/quota behavior.
