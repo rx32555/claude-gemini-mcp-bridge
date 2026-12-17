@@ -5,6 +5,14 @@
   "license": "MIT",
   "private": true,
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rx32555/claude-gemini-mcp-bridge.git"
+  },
+  "homepage": "https://github.com/rx32555/claude-gemini-mcp-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/rx32555/claude-gemini-mcp-bridge/issues"
+  },
   "engines": {
     "node": ">=22"
   },

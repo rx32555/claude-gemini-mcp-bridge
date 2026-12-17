@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Daily background update check (`tools/update-check.mjs`): detects newer `vX.Y.Z` release tags via `git ls-remote --tags --refs origin "v*"` (for git clones) or the public GitHub tags API derived from `package.json` `repository` (for ZIP installs), cached for 24 hours per install in `~/.claude-gemini-bridge/update-check.json` and disabled with `BRIDGE_UPDATE_CHECK=0`.
+- Non-blocking `Update available:` notice in `gemini_delegate_task`, `gemini_status`, and at the end of normal `setup.mjs` runs, plus guidance in `CLAUDE.md` so Claude informs the user and can run `node setup.mjs --update` with permission.
+- `update.cmd` (Windows double-click launcher) and `update.sh` (macOS/Linux launcher) forwarding arguments to `node setup.mjs --update`.
+- `repository`, `homepage`, and `bugs` metadata in `package.json`.
+
+### Changed
+- `setup.mjs` `printManualZipUpdateHint` now reads the repository URL from `package.json` instead of hardcoding it.
+
 ## [1.2.0] - 2026-12-18
 
 ### Added

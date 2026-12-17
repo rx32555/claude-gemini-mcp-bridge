@@ -37,6 +37,7 @@ import {
 } from "./outcome.mjs";
 import { checkTaskForDelegation, resolveProject as resolveProjectShared } from "./check-board.mjs";
 import { parseLivePort, startLiveServer } from "./live-server.mjs";
+import { checkForUpdate, formatUpdateNotice } from "./update-check.mjs";
 
 const MODE = process.argv[2];
 const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
@@ -717,6 +718,20 @@ const jobs = new Map(); // task_id -> state of the run launched by THIS process
 
 let liveServerInstance = null;
 let liveServerPromise = null;
+let availableUpdate = null;
+const updateCheckAbort = new AbortController();
+
+function startUpdateCheck() {
+  checkForUpdate({ root: ROOT, signal: updateCheckAbort.signal })
+    .then((res) => {
+      if (res?.newer) availableUpdate = res;
+    })
+    .catch(() => {});
+}
+
+function updateNoticeLine() {
+  return availableUpdate?.newer ? formatUpdateNotice(availableUpdate, ROOT) : "";
+}
 
 async function ensureLiveServer() {
   if (!BRIDGE_LIVE_VIEW) return { disabled: true };
@@ -743,6 +758,11 @@ function closeLiveServer() {
   liveServerInstance = null;
   liveServerPromise = null;
   if (inst) inst.close().catch(() => {});
+}
+
+function shutdown() {
+  updateCheckAbort.abort();
+  closeLiveServer();
 }
 
 // SHA-256 fingerprint of the bridge's own files (and of the target project's .git/hooks and .git/config — including
@@ -1385,6 +1405,7 @@ function registerGemini(server) {
         }
         for (const w of worktree.warnings) worktreeNotes.push(`Note: ${w}`);
       }
+      const updateNotice = updateNoticeLine();
       return ok(
         `Gemini started ${task_id}, round ${round} (${started}) in ${
           worktree
@@ -1413,7 +1434,8 @@ function registerGemini(server) {
             : `This round's note is in board/rounds/${task_id}.notes.md${saved ? `; the previous result, in ${saved}` : ""}.\n`) +
           `To wait without polling (no tokens): run \`node "${path.join(ROOT, "tools", "wait.mjs")}" ${task_id}\` in the background (or call gemini_wait("${task_id}") if you have no terminal); ` +
           "it returns when Gemini finishes, with the status, the result and the files changed." +
-          (gitBefore ? "" : `\nNote: ${workDir} is not a git repository; files changed will not be measured.`)
+          (gitBefore ? "" : `\nNote: ${workDir} is not a git repository; files changed will not be measured.`) +
+          (updateNotice ? `\n${updateNotice}` : "")
       );
     }
   );
@@ -1431,13 +1453,14 @@ function registerGemini(server) {
         : fs.existsSync(LOGS)
           ? fs.readdirSync(LOGS).filter((f) => f.endsWith(".state.json")).map((f) => f.replace(".state.json", ""))
           : [];
-      if (!ids.length) return ok(`No runs recorded (bridge ${BRIDGE_VERSION}).`);
+      const updateNotice = updateNoticeLine();
+      if (!ids.length) return ok(`No runs recorded (bridge ${BRIDGE_VERSION}).${updateNotice ? `\n${updateNotice}` : ""}`);
       const blocks = ids.map((id) => {
         const d = readState(id, LOGS) ?? jobs.get(id);
         const inMemory = Boolean(d && jobs.get(id)?.started === d.started);
         return formatStatus(id, d, { inMemory, defaultMinutes: AGY_MINUTES, workDir: WORK, boardDir: BOARD, logsDir: LOGS });
       });
-      return ok(blocks.join("\n\n"));
+      return ok(blocks.join("\n\n") + (updateNotice ? `\n\n${updateNotice}` : ""));
     }
   );
 
@@ -1595,17 +1618,19 @@ if (MODE !== "gemini" && MODE !== "claude") {
 }
 fs.mkdirSync(LOGS, { recursive: true });
 const server = new McpServer({ name: `bridge-${MODE}`, version: BRIDGE_VERSION });
-if (MODE === "gemini") registerGemini(server);
-else registerClaude(server);
+if (MODE === "gemini") {
+  registerGemini(server);
+  startUpdateCheck();
+} else registerClaude(server);
 const transport = new StdioServerTransport();
-transport.onclose = closeLiveServer;
-process.stdin.on("end", closeLiveServer);
+transport.onclose = shutdown;
+process.stdin.on("end", shutdown);
 process.once("SIGINT", () => {
-  closeLiveServer();
+  shutdown();
   process.exit(0);
 });
 process.once("SIGTERM", () => {
-  closeLiveServer();
+  shutdown();
   process.exit(0);
 });
 await server.connect(transport);

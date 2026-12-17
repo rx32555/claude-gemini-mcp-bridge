@@ -162,6 +162,7 @@ optional):
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_LIVE_VIEW` | `1` (on) | `1` starts a local `127.0.0.1` HTTP/SSE live view server on first delegation and adds `Live view: http://127.0.0.1:<port>/T-NNNN` to `gemini_delegate_task` (and while running in `gemini_status` / `gemini_wait`); `0` disables it |
 | `BRIDGE_LIVE_PORT` | auto (OS-chosen free port) | Fixed port on `127.0.0.1` for the live view server; leave empty when running multiple Claude Desktop instances so each process gets its own free port |
+| `BRIDGE_UPDATE_CHECK` | `1` (on) | `1` checks for newer bridge releases in the background once every 24 h (cached in `~/.claude-gemini-bridge/update-check.json`) and adds an `Update available:` line to `gemini_delegate_task` and `gemini_status`; `0` disables update checks completely (no network) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
@@ -191,18 +192,23 @@ it, and list your own rules files and your repo's `.git/hooks` and `.git/config`
 
 ## Updating
 
-To bring in a new release from git without losing your settings, run from this folder:
+To bring in a new release from git without losing your settings:
 
-```bash
-node setup.mjs --update
-```
+- **Windows**: double-click `update.cmd` (or run it from a terminal).
+- **macOS / Linux**: `bash update.sh`
+- **Any platform**: `node setup.mjs --update` (add `--yes` to skip confirmation).
 
-(`setup.cmd --update` on Windows, `bash setup.sh --update` on macOS/Linux; add `--yes` to skip confirmation.)
+The launchers pass any extra arguments on to `node setup.mjs --update`.
 
 It fetches `origin`, shows the version change and the new sections of [`CHANGELOG.md`](CHANGELOG.md), asks for
 confirmation, fast-forwards cleanly (refusing if tracked files have uncommitted changes or local commits diverged), runs
 `npm ci` only when `package-lock.json` changed, and finishes with `tools/selftest.mjs`.
 
+- **Automatic update notice (once a day)**: when the `gemini` MCP server starts, it checks for newer `vX.Y.Z` release tags
+  in the background without slowing down startup or tools (cached for 24 h per installation in
+  `~/.claude-gemini-bridge/update-check.json`). If a newer release exists, `gemini_delegate_task` and `gemini_status`
+  append an `Update available:` line with the exact update command (and `setup.mjs` also checks at the end of a normal
+  run). Set `BRIDGE_UPDATE_CHECK=0` to disable update checks completely.
 - **What it preserves**: it never runs the install prompts and never touches `config/mcp-servers.json`,
   `config/claude-desktop.snippet.json`, `config/projects.json`, `.agents/mcp_config.json`, or your workspace (`work/` or
   `BRIDGE_WORK_DIR`). If you use a separate `BRIDGE_WORK_DIR` and `work/PROTOCOL.md` or `work/board/templates/` changed,
@@ -210,8 +216,8 @@ confirmation, fast-forwards cleanly (refusing if tracked files have uncommitted 
 - **After updating**: quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the
   new version. On Windows, if `npm ci` fails with `EBUSY`/`EPERM` because Claude Desktop has files in `node_modules`
   open, close Claude Desktop completely and run `npm ci` / `--update` again.
-- **Downloaded as a ZIP (no git)**: `--update` prints the manual steps to replace the repository files while keeping
-  your `config/` files and workspace.
+- **Downloaded as a ZIP (no git)**: `--update` prints the manual steps (using the repository URL from `package.json`) to
+  replace the repository files while keeping your `config/` files and workspace.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
 

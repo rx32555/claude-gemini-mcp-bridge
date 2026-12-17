@@ -77,5 +77,6 @@ about that folder's code (read-only).
   antigravity.google/terms and the FAQ first and without the user's OK. Never read, copy or reuse agy's stored tokens.
   One person per Antigravity plan.
 - `gemini_delegate_task` checks Gemini's quota automatically via `agy usage` (showing remaining quota, warning below `AGY_QUOTA_WARN`, and blocking at 0%), so you do not need to run `agy usage` by hand before delegating—only when planning several tasks ahead.
+- **Bridge updates**: when a bridge reply (`gemini_delegate_task` or `gemini_status`) includes an `Update available:` line, tell the user. If you have a terminal and the user agrees, run `node setup.mjs --update` (from the bridge folder): it is safe—it never touches config files or workspaces, only fast-forwards cleanly, and aborts if tracked files have local changes. Afterward, remind the user to quit Claude Desktop completely (also from the tray / menu bar) and reopen it so the new version loads.
 - Passwords and tokens never go on the board or in git: the task says where they are.
 - Report what you observed, and also what you did not test.

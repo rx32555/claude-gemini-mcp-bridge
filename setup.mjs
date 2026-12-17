@@ -24,6 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { checkForUpdate, formatUpdateNotice, readPackageInfo } from "./tools/update-check.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const WIN = process.platform === "win32";
@@ -393,8 +394,14 @@ function configuredExternalWorkDir() {
 }
 
 function printManualZipUpdateHint() {
+  const pkgInfo = readPackageInfo(ROOT);
+  const repoUrl = pkgInfo?.repositoryUrl || pkgInfo?.homepage || null;
   info("To update a ZIP install manually without losing your configuration:");
-  info("  1. Download the latest release ZIP (or clone with `git clone https://github.com/rx32555/claude-gemini-mcp-bridge.git`).");
+  info(
+    repoUrl
+      ? `  1. Download the latest release ZIP (or clone with \`git clone ${repoUrl}\`).`
+      : "  1. Download the latest release ZIP (or clone the repository with git)."
+  );
   info("  2. Keep your config files (config/mcp-servers.json, config/claude-desktop.snippet.json,");
   info("     config/projects.json, .agents/mcp_config.json) and your work/ workspace.");
   info("  3. Replace the repository files with the new version (or copy your config and work/ into the new folder).");
@@ -1209,5 +1216,10 @@ else info("1. Add the servers to your MCP client (config/claude-desktop.snippet.
 info(`2. Ask Claude: "Read CLAUDE.md in ${ROOT} and delegate task T-0001 to Gemini."`);
 info(`3. To watch Gemini live: node "${path.join(ROOT, "tools", "watch.mjs")}"`);
 info("4. Read the README section \"Using agy correctly\" before customizing how agy is called.");
+const availableUpdate = await checkForUpdate({ root: ROOT, force: true });
+if (availableUpdate?.newer) {
+  console.log("");
+  warn(formatUpdateNotice(availableUpdate, ROOT));
+}
 rl?.close();
 process.exit(testOk ? 0 : 1);

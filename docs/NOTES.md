@@ -187,6 +187,28 @@ Things learned while building and using the bridge. Versions matter: these were 
 - **Why `127.0.0.1` only**: live task logs contain local file paths, shell commands, and progress snippets from the user's projects. Binding strictly to `127.0.0.1` (never `0.0.0.0` or `::`) guarantees the page is reachable only from the same machine and never exposed on the local network.
 - **Shared formatting**: `tools/live-format.mjs` holds the line classification (header, `💬`, `· thought`, `> tool`, `done`, `ERROR`, `■ END`) and color palette shared by the browser page, `tools/watch.mjs` (ANSI terminal colors respecting `NO_COLOR` and disabled when stdout is not a TTY), and `docs/assets/render-watch-svg.mjs`.
 
+## Update check (`tools/update-check.mjs`)
+
+- **Non-blocking background check**: when `tools/bridge.mjs gemini` starts, it launches `checkForUpdate({ root: ROOT })`
+  in the background without awaiting it, so server startup and MCP tool calls are never delayed (even if the remote is
+  slow or unreachable). When the MCP transport closes, an `AbortController` cancels any in-flight check so the process
+  exits cleanly.
+- **Two sources**:
+  1. **Git clone with `origin` remote** (preferred, no hardcoded URL): if `root` is the top level of a git repository
+     with an `origin` remote, it runs `git ls-remote --tags --refs origin "v*"` asynchronously with no shell,
+     `GIT_TERMINAL_PROMPT=0`, and a 10 s timeout.
+  2. **Non-git / ZIP install (no `origin` remote)**: derives `https://api.github.com/repos/<owner>/<repo>/tags` from
+     `repository` in `package.json` and queries it with `fetch` (10 s timeout, generic `User-Agent:
+     claude-gemini-mcp-bridge`, no credentials or user data). For offline tests, `BRIDGE_UPDATE_API` overrides the tags
+     endpoint URL.
+- **Strict semver comparison**: only stable `vX.Y.Z` tags are considered (pre-releases and non-semver tags are ignored);
+  `newer` is true when the highest tag is greater than `version` in `package.json`.
+- **24 h cache and silent failures**: results—including failures (offline, timeout, missing git, unexpected response)—are
+  cached per installation folder in `~/.claude-gemini-bridge/update-check.json` for 24 hours so each install queries the
+  network at most once a day and never retries on every startup. `checkForUpdate` never throws (`null` on error). Normal
+  runs of `setup.mjs` pass `force: true` to bypass the cache and report newer releases at the end. Set
+  `BRIDGE_UPDATE_CHECK=0` to disable all update checks (no git, no network, no cache I/O).
+
 ## Tests without quota
 
 - `npm test` runs `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` (`npm run test:cycle` and

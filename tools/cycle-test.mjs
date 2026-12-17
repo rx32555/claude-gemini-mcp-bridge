@@ -408,6 +408,7 @@ const baseEnv = {
   AGY_SANDBOX: "0",
   BRIDGE_DEPTH: "0",
   BRIDGE_MAX_DEPTH: "1",
+  BRIDGE_UPDATE_CHECK: "0",
   FAKE_AGY_SCENARIO: scenarioFile,
   FAKE_AGY_LOG: logFile,
 };

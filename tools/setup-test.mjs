@@ -7,9 +7,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FAKE_AGY = path.resolve(ROOT, "tools", "fake-agy.mjs");
@@ -20,6 +21,14 @@ const TMP_ROOT = fs.realpathSync.native(os.tmpdir());
 const REAL_APPDATA = process.env.APPDATA ? path.resolve(process.env.APPDATA) : null;
 const REAL_LOCALAPPDATA = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
 const REAL_HOME = path.resolve(os.homedir());
+const REAL_UPDATE_CACHE = path.join(REAL_HOME, ".claude-gemini-bridge", "update-check.json");
+const REAL_UPDATE_CACHE_BEFORE = fs.existsSync(REAL_UPDATE_CACHE)
+  ? { exists: true, content: fs.readFileSync(REAL_UPDATE_CACHE, "utf8") }
+  : { exists: false, content: null };
+
+const { checkForUpdate, formatUpdateNotice, githubTagsApiUrl, parseGitHubRepo, cacheFilePath } = await import(
+  pathToFileURL(path.join(ROOT, "tools", "update-check.mjs")).href
+);
 
 if (!fs.existsSync(FAKE_AGY) || !fs.existsSync(FAKE_CLAUDE)) {
   console.error(`Safety abort: missing test double(s) under ${path.join(ROOT, "tools")}`);
@@ -278,6 +287,7 @@ function runSetup(ctx, { extraArgs = [], input = undefined, includeClaudeCode = 
     AGY_PATH: resolvedAgy,
     CLAUDE_PATH: resolvedClaude,
     BRIDGE_DEPTH: "0",
+    BRIDGE_UPDATE_CHECK: "0",
     ...extraEnv,
   });
   const args = [
@@ -389,6 +399,7 @@ function runUpdate(ctx, { extraArgs = ["--yes"], input = undefined, pathPrepend 
       AGY_PATH: ctx.fakeAgy,
       CLAUDE_PATH: ctx.fakeClaude,
       BRIDGE_DEPTH: "0",
+      BRIDGE_UPDATE_CHECK: "0",
       ...extraEnv,
     },
     { pathPrepend }
@@ -464,7 +475,7 @@ async function cleanup() {
 
 try {
   // 1. Fresh install (no prior config) writes expected config files identically to factory behavior
-  await runCheck("[1/18] fresh install (no prior config) writes expected config files and shows version", async () => {
+  await runCheck("[1/24] fresh install (no prior config) writes expected config files and shows version", async () => {
     const ctx = makeTempRepo("case1-fresh");
     const r = runSetup(ctx);
     assert.equal(r.status, 0, `setup.mjs exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
@@ -504,7 +515,7 @@ try {
   });
 
   // 2. Existing non-default config with --yes changes nothing (identical bytes, no .bak)
-  await runCheck("[2/18] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
+  await runCheck("[2/24] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
     const ctx = makeTempRepo("case2-existing", { withGit: true });
     const customWork = path.join(ctx.caseDir, "my-custom-work");
     const customProjectsConfig = path.join(ctx.caseDir, "my-projects.json");
@@ -578,7 +589,7 @@ try {
   });
 
   // 3. Claude Desktop already has this bridge as "myboard" and "gemini" via a linked path + a foreign server
-  await runCheck("[3/18] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
+  await runCheck("[3/24] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
     const ctx = makeTempRepo("case3-desktop-alias", { withGit: true });
     // Pre-create work/board and work/projects so file-identity checks resolve both paths to the same directories.
     fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
@@ -627,7 +638,7 @@ try {
   });
 
   // 4. Foreign server named "gemini" -> bridge adds itself as "gemini-bridge"
-  await runCheck("[4/18] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
+  await runCheck("[4/24] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
     const ctx = makeTempRepo("case4-foreign-gemini", { withGit: true });
     const foreignGemini = { command: "unrelated-gemini-cli", args: ["--serve"] };
     writeJson(ctx.desktopFile, { mcpServers: { gemini: foreignGemini } });
@@ -650,7 +661,7 @@ try {
   });
 
   // 5. Interactive edit preserves unknown env vars, declines workspace switch, backs up only changed files, updates Desktop in place
-  await runCheck("[5/18] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
+  await runCheck("[5/24] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
     const ctx = makeTempRepo("case5-interactive", { withGit: true });
     const customWork = path.join(ctx.caseDir, "custom-work");
     const attemptedWork = path.join(ctx.caseDir, "attempted-other-work");
@@ -772,7 +783,7 @@ try {
   });
 
   // 6. Visible bridge version in bridge.mjs startup stderr and empty gemini_status
-  await runCheck("[6/18] bridge.mjs startup stderr and empty gemini_status show version from package.json", async () => {
+  await runCheck("[6/24] bridge.mjs startup stderr and empty gemini_status show version from package.json", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const ctx = makeTempRepo("case6-version");
@@ -786,8 +797,11 @@ try {
       env: {
         ...process.env,
         PATH: sanitizePath(process.env.PATH),
+        HOME: ctx.fakeHome,
+        USERPROFILE: ctx.fakeHome,
         BRIDGE_WORK_DIR: emptyWork,
         BRIDGE_DEPTH: "0",
+        BRIDGE_UPDATE_CHECK: "0",
         AGY_PATH: ctx.fakeAgy,
         CLAUDE_PATH: ctx.fakeClaude,
       },
@@ -809,7 +823,7 @@ try {
   });
 
   // 7. --update when already up to date reports up to date without modifying HEAD or files
-  await runCheck("[7/18] --update reports up to date without changes when remote has no new commits", async () => {
+  await runCheck("[7/24] --update reports up to date without changes when remote has no new commits", async () => {
     const ctx = makeTempUpdatePair("case7-uptodate");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
 
@@ -821,7 +835,7 @@ try {
   });
 
   // 8. --update shows new version & CHANGELOG section, respects cancel, then fast-forwards and runs selftest
-  await runCheck("[8/18] --update previews new version + CHANGELOG, fast-forwards, runs selftest, reminds restart", async () => {
+  await runCheck("[8/24] --update previews new version + CHANGELOG, fast-forwards, runs selftest, reminds restart", async () => {
     const ctx = makeTempUpdatePair("case8-advance");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     const newHead = bumpSeedRelease(ctx.seedDir, {
@@ -855,7 +869,7 @@ try {
   });
 
   // 9. --update preserves config/mcp-servers.json and config/projects.json and warns on external BRIDGE_WORK_DIR
-  await runCheck("[9/18] --update leaves config intact and warns external BRIDGE_WORK_DIR when PROTOCOL/templates change", async () => {
+  await runCheck("[9/24] --update leaves config intact and warns external BRIDGE_WORK_DIR when PROTOCOL/templates change", async () => {
     const ctx = makeTempUpdatePair("case9-config-intact");
     const extWork = path.join(ctx.caseDir, "external-work");
     fs.mkdirSync(path.join(extWork, "board", "tasks"), { recursive: true });
@@ -922,7 +936,7 @@ try {
   });
 
   // 10. --update rejects uncommitted changes in tracked files without touching anything
-  await runCheck("[10/18] --update rejects uncommitted changes in tracked files without touching anything", async () => {
+  await runCheck("[10/24] --update rejects uncommitted changes in tracked files without touching anything", async () => {
     const ctx = makeTempUpdatePair("case10-dirty");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     bumpSeedRelease(ctx.seedDir, {
@@ -943,7 +957,7 @@ try {
   });
 
   // 11. --update rejects diverged branches (local commit + remote commit) without touching anything
-  await runCheck("[11/18] --update rejects diverged branches without touching anything", async () => {
+  await runCheck("[11/24] --update rejects diverged branches without touching anything", async () => {
     const ctx = makeTempUpdatePair("case11-diverged");
     bumpSeedRelease(ctx.seedDir, {
       newVersion: NEXT_VERSION,
@@ -963,7 +977,7 @@ try {
   });
 
   // 12. --update without git (or without origin remote) prints ZIP manual update message
-  await runCheck("[12/18] --update without git (and git init without origin) prints ZIP update guidance", async () => {
+  await runCheck("[12/24] --update without git (and git init without origin) prints ZIP update guidance", async () => {
     const noGit = makeTempRepo("case12-nogit", { withGit: false });
     const r1 = runUpdate(noGit);
     assert.notEqual(r1.status, 0, "update must fail without git");
@@ -979,7 +993,7 @@ try {
   });
 
   // 13. --update announces npm ci when package-lock.json changes (using --no-install to avoid real npm/network)
-  await runCheck("[13/18] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
+  await runCheck("[13/24] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
     const ctx = makeTempUpdatePair("case13-lockfile", { withLock: true });
     const newHead = bumpSeedRelease(ctx.seedDir, {
       newVersion: NEXT_VERSION,
@@ -1003,7 +1017,7 @@ try {
   });
 
   // 14. BRIDGE_WORKTREES_DIR: offered interactively, written to config, and preserved on --yes and interactive re-runs
-  await runCheck("[14/18] BRIDGE_WORKTREES_DIR offered interactively and preserved with --yes and re-runs", async () => {
+  await runCheck("[14/24] BRIDGE_WORKTREES_DIR offered interactively and preserved with --yes and re-runs", async () => {
     const ctx = makeTempRepo("case14-worktrees-dir", { withGit: true });
     const customWorktrees = path.join(ctx.caseDir, "custom-worktrees");
     assertUnderTmp("customWorktrees", customWorktrees, tmpBase);
@@ -1063,7 +1077,7 @@ try {
   });
 
   // 15. Claude Code CLI (with fake-claude.mjs): update existing bridge entry (remove + add-json), leave identical untouched, add -bridge on foreign conflict
-  await runCheck("[15/18] Claude Code CLI: update via remove+add-json, unchanged untouched, foreign -> gemini-bridge", async () => {
+  await runCheck("[15/24] Claude Code CLI: update via remove+add-json, unchanged untouched, foreign -> gemini-bridge", async () => {
     const ctx = makeTempRepo("case15-claude-cli", { withGit: true });
     fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
     fs.mkdirSync(path.join(ctx.repoDir, "work", "projects"), { recursive: true });
@@ -1200,7 +1214,7 @@ try {
   });
 
   // 16. Claude Code CLI update errors: remove failure aborts safely; add-json failure after remove warns clearly
-  await runCheck("[16/18] Claude Code CLI errors: failed remove stops safely; failed add-json warns server is removed", async () => {
+  await runCheck("[16/24] Claude Code CLI errors: failed remove stops safely; failed add-json warns server is removed", async () => {
     const ctx = makeTempRepo("case16-claude-cli-errors", { withGit: true });
     fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
     fs.mkdirSync(path.join(ctx.repoDir, "work", "projects"), { recursive: true });
@@ -1273,7 +1287,7 @@ try {
   });
 
   // 17. agy login step with fake-agy.mjs: signed in prints account & switch hint; signed out without TTY prints login warning
-  await runCheck("[17/18] agy login step (fake-agy.mjs): signed-in account + switch hint, signed-out warning", async () => {
+  await runCheck("[17/24] agy login step (fake-agy.mjs): signed-in account + switch hint, signed-out warning", async () => {
     // Subcheck A: signed in
     const ctxIn = makeTempRepo("case17-agy-signed-in", { withGit: true });
     const logIn = path.join(ctxIn.caseDir, "fake-agy-in.ndjson");
@@ -1308,7 +1322,7 @@ try {
   });
 
   // 18. --update with fake npm in temp PATH (without --no-install): EBUSY, generic error, and success
-  await runCheck("[18/18] --update with fake npm (no --no-install): EBUSY guidance, generic error, and success", async () => {
+  await runCheck("[18/24] --update with fake npm (no --no-install): EBUSY guidance, generic error, and success", async () => {
     const setupLockUpdate = (caseName) => {
       const ctx = makeTempUpdatePair(caseName, { withLock: true });
       bumpSeedRelease(ctx.seedDir, {
@@ -1370,6 +1384,479 @@ try {
     assert.equal(logC.length, 1, "fake npm must be called once for ok case");
     assert.deepEqual(logC[0].args, ["ci", "--no-audit", "--no-fund", "--loglevel=error"]);
     return "EBUSY -> quit Desktop, generic error -> proxy hint, ok -> continued through selftest";
+  });
+
+  // Helper to run an async function with temporary process.env overrides restored afterward.
+  async function withEnv(overrides, fn) {
+    const prev = {};
+    for (const k of Object.keys(overrides)) {
+      prev[k] = process.env[k];
+      if (overrides[k] === undefined) delete process.env[k];
+      else process.env[k] = overrides[k];
+    }
+    try {
+      return await fn();
+    } finally {
+      for (const k of Object.keys(overrides)) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
+  }
+
+  function addGitTag(dir, tag, message = null) {
+    if (message) {
+      runGit(dir, ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "tag.gpgSign=false", "tag", "-a", tag, "-m", message]);
+    } else {
+      runGit(dir, ["tag", tag]);
+    }
+    runGit(dir, ["push", "-q", "origin", tag]);
+  }
+
+  // 19. update-check.mjs source 1 (local bare remote): semver tags, no newer tags, missing remote, 24h cache, force, BRIDGE_UPDATE_CHECK=0
+  await runCheck("[19/24] update-check.mjs source 1 (bare remote): tags, cache, force, missing remote, BRIDGE_UPDATE_CHECK=0", async () => {
+    const ctx = makeTempUpdatePair("case19-update-git");
+    addGitTag(ctx.seedDir, "v1.0.0", "Release 1.0.0");
+    addGitTag(ctx.seedDir, `v${PKG_VERSION}`, `Release ${PKG_VERSION}`);
+    addGitTag(ctx.seedDir, "v9.8.7", "Release 9.8.7");
+    addGitTag(ctx.seedDir, "v10.0.0-beta.1", "Prerelease ignored");
+    addGitTag(ctx.seedDir, "not-a-version");
+
+    const cacheFile = cacheFilePath(ctx.fakeHome);
+    assertUnderTmp("updateCache", cacheFile, tmpBase);
+
+    await withEnv({ HOME: ctx.fakeHome, USERPROFILE: ctx.fakeHome, BRIDGE_UPDATE_CHECK: undefined, BRIDGE_UPDATE_API: undefined }, async () => {
+      // First check hits local bare remote -> detects v9.8.7 (ignores prerelease & non-semver)
+      const r1 = await checkForUpdate({ root: ctx.repoDir });
+      assert.ok(r1, "expected update-check result from local bare remote");
+      assert.equal(r1.current, PKG_VERSION);
+      assert.equal(r1.latest, "9.8.7");
+      assert.equal(r1.newer, true);
+      assert.equal(r1.source, "git");
+      assert.ok(typeof r1.checkedAt === "string" && !Number.isNaN(Date.parse(r1.checkedAt)));
+      assert.ok(fs.existsSync(cacheFile), "cache file must be created in temporary HOME");
+
+      // Push a newer tag v9.9.9: cached call (force=false) must keep 9.8.7 without querying git
+      addGitTag(ctx.seedDir, "v9.9.9", "Release 9.9.9");
+      const rCached = await checkForUpdate({ root: ctx.repoDir });
+      assert.equal(rCached?.latest, "9.8.7", "cached result must be returned without re-querying remote");
+      assert.equal(rCached?.checkedAt, r1.checkedAt, "checkedAt must stay identical on cache hit");
+
+      // force=true bypasses cache and discovers v9.9.9
+      const rForced = await checkForUpdate({ root: ctx.repoDir, force: true });
+      assert.equal(rForced?.latest, "9.9.9", "force=true must bypass cache and fetch v9.9.9");
+      assert.equal(rForced?.newer, true);
+
+      // BRIDGE_UPDATE_CHECK=0 disables check completely (returns null, does not touch remote or cache)
+      const ctxOff = makeTempUpdatePair("case19-update-off");
+      addGitTag(ctxOff.seedDir, "v9.9.9", "Release 9.9.9");
+      const offCache = cacheFilePath(ctxOff.fakeHome);
+      await withEnv({ HOME: ctxOff.fakeHome, USERPROFILE: ctxOff.fakeHome, BRIDGE_UPDATE_CHECK: "0" }, async () => {
+        const rOff = await checkForUpdate({ root: ctxOff.repoDir, force: true });
+        assert.equal(rOff, null, "BRIDGE_UPDATE_CHECK=0 must return null");
+        assert.equal(fs.existsSync(offCache), false, "BRIDGE_UPDATE_CHECK=0 must not create cache");
+      });
+
+      // Repo with no tags newer than installed -> newer: false
+      const ctxSame = makeTempUpdatePair("case19-update-same");
+      addGitTag(ctxSame.seedDir, "v1.0.0", "Release 1.0.0");
+      addGitTag(ctxSame.seedDir, `v${PKG_VERSION}`, `Release ${PKG_VERSION}`);
+      await withEnv({ HOME: ctxSame.fakeHome, USERPROFILE: ctxSame.fakeHome, BRIDGE_UPDATE_CHECK: undefined }, async () => {
+        const rSame = await checkForUpdate({ root: ctxSame.repoDir });
+        assert.ok(rSame, "expected non-null result when tags exist");
+        assert.equal(rSame.latest, PKG_VERSION);
+        assert.equal(rSame.newer, false);
+        assert.equal(formatUpdateNotice(rSame, ctxSame.repoDir), "", "no update notice when newer is false");
+      });
+
+      // Missing/broken remote -> returns null without throwing, caches failure, force retries when fixed
+      const ctxBad = makeTempUpdatePair("case19-update-broken");
+      const brokenOrigin = path.join(ctxBad.caseDir, "does-not-exist.git");
+      runGit(ctxBad.repoDir, ["remote", "set-url", "origin", brokenOrigin]);
+      await withEnv({ HOME: ctxBad.fakeHome, USERPROFILE: ctxBad.fakeHome, BRIDGE_UPDATE_CHECK: undefined }, async () => {
+        const rFail = await checkForUpdate({ root: ctxBad.repoDir });
+        assert.equal(rFail, null, "missing remote must return null without throwing");
+        const badCache = cacheFilePath(ctxBad.fakeHome);
+        assert.ok(fs.existsSync(badCache), "failure must be recorded in cache");
+
+        // Fix remote and add tag: non-forced call must still return cached null
+        runGit(ctxBad.repoDir, ["remote", "set-url", "origin", ctxBad.bareDir]);
+        addGitTag(ctxBad.seedDir, "v9.1.0", "Release 9.1.0");
+        const rFailCached = await checkForUpdate({ root: ctxBad.repoDir });
+        assert.equal(rFailCached, null, "cached failure must prevent immediate retry");
+
+        // force=true retries and succeeds
+        const rRecovered = await checkForUpdate({ root: ctxBad.repoDir, force: true });
+        assert.equal(rRecovered?.latest, "9.1.0");
+        assert.equal(rRecovered?.newer, true);
+      });
+    });
+    return "bare remote tags, cache hit, force bypass, no-newer, missing remote cached null, BRIDGE_UPDATE_CHECK=0";
+  });
+
+  // 20. update-check.mjs source 2 (no git / ZIP install) with local HTTP server via BRIDGE_UPDATE_API
+  await runCheck("[20/24] update-check.mjs source 2 (ZIP / HTTP tags API): headers, semver, cache, force, 500 error", async () => {
+    // Verify repository URL parsing against package.json metadata
+    const pkg = readJson(path.join(ROOT, "package.json"));
+    assert.deepEqual(parseGitHubRepo(pkg.repository?.url), { owner: "rx32555", repo: "claude-gemini-mcp-bridge" });
+    assert.equal(
+      githubTagsApiUrl(pkg.repository?.url),
+      "https://api.github.com/repos/rx32555/claude-gemini-mcp-bridge/tags"
+    );
+
+    const ctx = makeTempRepo("case20-zip-api", { withGit: false });
+    let requestCount = 0;
+    let lastHeaders = null;
+    let mode = "ok";
+    const srv = http.createServer((req, res) => {
+      requestCount++;
+      lastHeaders = req.headers;
+      if (mode === "ok") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            { name: "v1.0.0" },
+            { name: "v2.5.0" },
+            { name: "v3.0.0-rc1" },
+            { name: "nightly" },
+          ])
+        );
+      } else if (mode === "newer") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify([{ name: "v2.6.0" }]));
+      } else if (mode === "error") {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("server error");
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{not json");
+      }
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const apiUrl = `http://127.0.0.1:${srv.address().port}/tags`;
+    try {
+      await withEnv({ HOME: ctx.fakeHome, USERPROFILE: ctx.fakeHome, BRIDGE_UPDATE_API: apiUrl, BRIDGE_UPDATE_CHECK: undefined }, async () => {
+        const r1 = await checkForUpdate({ root: ctx.repoDir });
+        assert.ok(r1, "expected update-check result from local HTTP API");
+        assert.equal(r1.latest, "2.5.0");
+        assert.equal(r1.newer, true);
+        assert.equal(r1.source, "github");
+        assert.equal(requestCount, 1);
+        assert.equal(lastHeaders["user-agent"], "claude-gemini-mcp-bridge", "expected generic User-Agent");
+        assert.equal(lastHeaders.authorization, undefined, "must not send Authorization header");
+
+        // Second call hits cache -> 0 new HTTP requests
+        mode = "newer";
+        const r2 = await checkForUpdate({ root: ctx.repoDir });
+        assert.equal(r2?.latest, "2.5.0");
+        assert.equal(requestCount, 1, "cached call must not hit HTTP server");
+
+        // force=true bypasses cache -> 2nd HTTP request
+        const r3 = await checkForUpdate({ root: ctx.repoDir, force: true });
+        assert.equal(r3?.latest, "2.6.0");
+        assert.equal(requestCount, 2, "force=true must hit HTTP server");
+
+        // BRIDGE_UPDATE_CHECK=0 -> 0 HTTP requests
+        await withEnv({ BRIDGE_UPDATE_CHECK: "0" }, async () => {
+          const rOff = await checkForUpdate({ root: ctx.repoDir, force: true });
+          assert.equal(rOff, null);
+          assert.equal(requestCount, 2, "BRIDGE_UPDATE_CHECK=0 must not hit HTTP server");
+        });
+
+        // HTTP 500 -> returns null and caches failure
+        mode = "error";
+        const rErr = await checkForUpdate({ root: ctx.repoDir, force: true });
+        assert.equal(rErr, null, "HTTP 500 must return null");
+        assert.equal(requestCount, 3);
+        const rErrCached = await checkForUpdate({ root: ctx.repoDir });
+        assert.equal(rErrCached, null);
+        assert.equal(requestCount, 3, "cached HTTP error must not re-hit server");
+
+        // Malformed JSON -> returns null
+        mode = "garbage";
+        const rBadJson = await checkForUpdate({ root: ctx.repoDir, force: true });
+        assert.equal(rBadJson, null, "malformed JSON must return null");
+        assert.equal(requestCount, 4);
+      });
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+    return "GitHub API URL parsed, local HTTP tags served, User-Agent verified, cache/force/500/bad-JSON handled";
+  });
+
+  // 21. bridge.mjs: Update available line in gemini_status and gemini_delegate_task (and absent when up to date)
+  await runCheck("[21/24] bridge.mjs: Update available line in gemini_status and gemini_delegate_task", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+
+    // Subcheck A: newer tag on local bare remote -> line appears in gemini_status (empty & populated) and gemini_delegate_task
+    const ctx = makeTempUpdatePair("case21-bridge-newer");
+    addGitTag(ctx.seedDir, `v${NEXT_VERSION}`, `Release ${NEXT_VERSION}`);
+    const workDir = path.join(ctx.caseDir, "work");
+    const boardDir = path.join(workDir, "board");
+    for (const d of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) {
+      fs.mkdirSync(path.join(boardDir, d), { recursive: true });
+    }
+    fs.mkdirSync(path.join(workDir, "projects"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "PROTOCOL.md"), "# Protocol\n", "utf8");
+    fs.writeFileSync(path.join(boardDir, "templates", "result.md"), "---\nid: T-0000\n---\n", "utf8");
+    fs.writeFileSync(
+      path.join(boardDir, "tasks", "T-0001.md"),
+      [
+        "---",
+        "id: T-0001",
+        "title: Update notice delegation check",
+        "created: 2026-01-01T00:00:00",
+        "planner: claude",
+        "executor: gemini",
+        "reviewer: claude",
+        "depends_on: []",
+        "project:",
+        "effort: medium",
+        "---",
+        "",
+        "## Deliverables",
+        "- `projects/out.txt`: test output",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    const scenarioFile = path.join(ctx.caseDir, "scenario.json");
+    writeJson(scenarioFile, {
+      writes: [
+        { path: "projects/out.txt", content: "ok\n" },
+        { path: "board/results/T-0001.md", content: "---\nid: T-0001\nexecutor: gemini\nround: 1\nstatus: done\nfinished: 2026-01-01T00:01:00\n---\n\n## Summary\nDone.\n" },
+      ],
+    });
+    const expectedLine = formatUpdateNotice({ current: PKG_VERSION, latest: NEXT_VERSION, newer: true }, ctx.repoDir);
+    assert.ok(expectedLine.includes(`Update available: bridge ${NEXT_VERSION} (installed ${PKG_VERSION}).`));
+    assert.ok(expectedLine.includes(WIN ? "update.cmd" : "bash update.sh"));
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: buildSafeEnv({
+        HOME: ctx.fakeHome,
+        USERPROFILE: ctx.fakeHome,
+        BRIDGE_WORK_DIR: workDir,
+        BRIDGE_DEPTH: "0",
+        BRIDGE_LIVE_VIEW: "0",
+        AGY_QUOTA_CHECK: "0",
+        AGY_PATH: FAKE_AGY,
+        AGY_MODEL: "gemini-4-neon-high",
+        CLAUDE_PATH: ctx.fakeClaude,
+        FAKE_AGY_SCENARIO: scenarioFile,
+      }),
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "setup-test-update-notice", version: "1.0.0" });
+    try {
+      await client.connect(transport);
+      // Wait briefly for the background git ls-remote against the local bare repo to finish.
+      let emptyStatus = "";
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const res = await client.callTool({ name: "gemini_status", arguments: {} });
+        emptyStatus = res.content?.[0]?.text ?? "";
+        if (emptyStatus.includes("Update available:")) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(emptyStatus.includes(expectedLine), `empty gemini_status missing update notice:\n${emptyStatus}`);
+
+      const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0001" } });
+      assert.equal(del.isError, undefined, `delegation failed: ${del.content?.[0]?.text}`);
+      const delText = del.content?.[0]?.text ?? "";
+      assert.ok(delText.includes(expectedLine), `gemini_delegate_task missing update notice:\n${delText}`);
+
+      const popStatus = (await client.callTool({ name: "gemini_status", arguments: { task_id: "T-0001" } })).content?.[0]?.text ?? "";
+      assert.ok(popStatus.includes(expectedLine), `populated gemini_status missing update notice:\n${popStatus}`);
+    } finally {
+      await client.close().catch(() => {});
+    }
+
+    // Subcheck B: no newer tags -> no Update available line
+    const ctxSame = makeTempUpdatePair("case21-bridge-same");
+    addGitTag(ctxSame.seedDir, `v${PKG_VERSION}`, `Release ${PKG_VERSION}`);
+    const emptyWork2 = path.join(ctxSame.caseDir, "work");
+    fs.mkdirSync(path.join(emptyWork2, "board", "logs"), { recursive: true });
+    const cacheSame = cacheFilePath(ctxSame.fakeHome);
+    const transport2 = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(ctxSame.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: buildSafeEnv({
+        HOME: ctxSame.fakeHome,
+        USERPROFILE: ctxSame.fakeHome,
+        BRIDGE_WORK_DIR: emptyWork2,
+        BRIDGE_DEPTH: "0",
+        BRIDGE_LIVE_VIEW: "0",
+        AGY_PATH: ctxSame.fakeAgy,
+        CLAUDE_PATH: ctxSame.fakeClaude,
+      }),
+      stderr: "pipe",
+    });
+    const client2 = new Client({ name: "setup-test-update-none", version: "1.0.0" });
+    try {
+      await client2.connect(transport2);
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(cacheSame) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(fs.existsSync(cacheSame), "background check should have written cache for up-to-date repo");
+      const status2 = (await client2.callTool({ name: "gemini_status", arguments: {} })).content?.[0]?.text ?? "";
+      assert.doesNotMatch(status2, /Update available:/, `up-to-date repo must not show update notice:\n${status2}`);
+    } finally {
+      await client2.close().catch(() => {});
+    }
+    return `Update available shown in gemini_status + gemini_delegate_task for ${NEXT_VERSION}; omitted when up to date`;
+  });
+
+  // 22. bridge.mjs startup and tools are NOT delayed by a slow remote (4 s delay)
+  await runCheck("[22/24] bridge.mjs startup & gemini_status are not delayed by a slow remote (4 s)", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+
+    const ctx = makeTempUpdatePair("case22-slow-remote");
+    const workDir = path.join(ctx.caseDir, "work");
+    fs.mkdirSync(path.join(workDir, "board", "logs"), { recursive: true });
+
+    let remoteHits = 0;
+    const pendingTimers = [];
+    const slowSrv = http.createServer((req, res) => {
+      remoteHits++;
+      const t = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(503, { "Content-Type": "text/plain" });
+          res.end("slow remote unavailable");
+        }
+      }, 4000);
+      t.unref?.();
+      pendingTimers.push(t);
+    });
+    await new Promise((resolve) => slowSrv.listen(0, "127.0.0.1", resolve));
+    const slowOrigin = `http://127.0.0.1:${slowSrv.address().port}/repo.git`;
+    runGit(ctx.repoDir, ["remote", "set-url", "origin", slowOrigin]);
+
+    let startAndStatusMs = 0;
+    let closeMs = 0;
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: buildSafeEnv({
+        HOME: ctx.fakeHome,
+        USERPROFILE: ctx.fakeHome,
+        BRIDGE_WORK_DIR: workDir,
+        BRIDGE_DEPTH: "0",
+        BRIDGE_LIVE_VIEW: "0",
+        AGY_PATH: ctx.fakeAgy,
+        CLAUDE_PATH: ctx.fakeClaude,
+      }),
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "setup-test-slow-remote", version: "1.0.0" });
+    try {
+      const t0 = Date.now();
+      await client.connect(transport);
+      const statusRes = await client.callTool({ name: "gemini_status", arguments: {} });
+      startAndStatusMs = Date.now() - t0;
+
+      const text = statusRes.content?.[0]?.text ?? "";
+      assert.equal(statusRes.isError, undefined);
+      assert.ok(text.includes(`bridge ${PKG_VERSION}`), `unexpected gemini_status: ${text}`);
+      assert.doesNotMatch(text, /Update available:/);
+      assert.ok(
+        startAndStatusMs < 2500,
+        `startup + gemini_status took ${startAndStatusMs} ms (should not wait on 4000 ms slow remote)`
+      );
+
+      // Wait briefly (still well under 4000 ms) to confirm the background check actually contacted the slow remote.
+      const hitDeadline = Date.now() + 1500;
+      while (remoteHits === 0 && Date.now() < hitDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(remoteHits >= 1, "expected background git ls-remote to contact the slow remote");
+    } finally {
+      const tClose = Date.now();
+      await client.close().catch(() => {});
+      closeMs = Date.now() - tClose;
+      for (const t of pendingTimers) clearTimeout(t);
+      slowSrv.closeAllConnections?.();
+      await new Promise((resolve) => slowSrv.close(resolve));
+    }
+    assert.ok(closeMs < 2000, `closing bridge took ${closeMs} ms (should abort in-flight update check promptly)`);
+    return `startup+status ${startAndStatusMs} ms, close ${closeMs} ms while remote stalls 4000 ms (${remoteHits} hit)`;
+  });
+
+  // 23. setup.mjs normal run update notice (forced), printManualZipUpdateHint URL from package.json, update.cmd/update.sh
+  await runCheck("[23/24] setup.mjs normal-run notice (force), ZIP hint URL from package.json, update.cmd & update.sh", async () => {
+    // Subcheck A: normal setup run prints Update available even if cache held an older version (force=true)
+    const ctx = makeTempUpdatePair("case23-setup-notice");
+    addGitTag(ctx.seedDir, `v${NEXT_VERSION}`, `Release ${NEXT_VERSION}`);
+    // Pre-populate cache with an older "no update" result to prove setup.mjs uses force: true.
+    writeJson(cacheFilePath(ctx.fakeHome), {
+      entries: {
+        [WIN ? fs.realpathSync.native(ctx.repoDir).toLowerCase() : fs.realpathSync.native(ctx.repoDir)]: {
+          checkedAt: new Date().toISOString(),
+          current: PKG_VERSION,
+          latest: PKG_VERSION,
+          newer: false,
+          source: "git",
+        },
+      },
+    });
+    const rNewer = runSetup(ctx, { extraEnv: { BRIDGE_UPDATE_CHECK: "1" } });
+    assert.equal(rNewer.status, 0, `setup.mjs exited ${rNewer.status}:\n${rNewer.stdout}\n${rNewer.stderr}`);
+    const expectedLine = formatUpdateNotice({ current: PKG_VERSION, latest: NEXT_VERSION, newer: true }, ctx.repoDir);
+    assert.ok(rNewer.stdout.includes(expectedLine), `setup.mjs missing update notice:\n${rNewer.stdout}`);
+
+    // Subcheck B: normal setup run with no newer tags prints no Update available
+    const ctxSame = makeTempUpdatePair("case23-setup-same");
+    addGitTag(ctxSame.seedDir, `v${PKG_VERSION}`, `Release ${PKG_VERSION}`);
+    const rSame = runSetup(ctxSame, { extraEnv: { BRIDGE_UPDATE_CHECK: "1" } });
+    assert.equal(rSame.status, 0, `setup.mjs exited ${rSame.status}:\n${rSame.stdout}\n${rSame.stderr}`);
+    assert.doesNotMatch(rSame.stdout, /Update available:/, `setup.mjs should not show update notice when up to date:\n${rSame.stdout}`);
+
+    // Subcheck C: printManualZipUpdateHint reads repository URL from package.json (not hardcoded)
+    const ctxZip = makeTempRepo("case23-zip-url", { withGit: false });
+    const customPkgPath = path.join(ctxZip.repoDir, "package.json");
+    const customPkg = readJson(customPkgPath);
+    customPkg.repository = { type: "git", url: "git+https://example.invalid/custom/bridge-fork.git" };
+    writeJson(customPkgPath, customPkg);
+    const rZip = runUpdate(ctxZip);
+    assert.notEqual(rZip.status, 0);
+    assert.ok(
+      rZip.stdout.includes("git clone https://example.invalid/custom/bridge-fork.git"),
+      `ZIP hint should use repository URL from package.json:\n${rZip.stdout}`
+    );
+
+    // Subcheck D: update.cmd (ASCII + CRLF) and update.sh (LF) exist and invoke setup.mjs --update
+    const updateCmdPath = path.join(ROOT, "update.cmd");
+    const updateShPath = path.join(ROOT, "update.sh");
+    assert.ok(fs.existsSync(updateCmdPath), "update.cmd must exist");
+    assert.ok(fs.existsSync(updateShPath), "update.sh must exist");
+    const cmdText = fs.readFileSync(updateCmdPath, "utf8");
+    const shText = fs.readFileSync(updateShPath, "utf8");
+    assert.ok(/\r\n/.test(cmdText) && !/(?<!\r)\n/.test(cmdText), "update.cmd must use CRLF line endings");
+    assert.equal([...cmdText].some((ch) => ch.charCodeAt(0) > 127), false, "update.cmd must be pure ASCII");
+    assert.match(cmdText, /setup\.mjs"\s+--update\s+%\*/, "update.cmd must forward args to setup.mjs --update");
+    assert.match(cmdText, /timeout\s+\/t\s+60/i, "update.cmd must wait at the end like setup.cmd");
+    assert.equal(/\r/.test(shText), false, "update.sh must use LF line endings");
+    assert.match(shText, /setup\.mjs"\s+--update\s+"\$@"/, "update.sh must forward args to setup.mjs --update");
+    return "setup force-check verified, ZIP URL read from package.json, update.cmd (ASCII/CRLF) & update.sh (LF) verified";
+  });
+
+  // 24. Real ~/.claude-gemini-bridge/update-check.json was never created or modified
+  await runCheck("[24/24] real ~/.claude-gemini-bridge/update-check.json untouched by test suite", async () => {
+    const existsNow = fs.existsSync(REAL_UPDATE_CACHE);
+    assert.equal(existsNow, REAL_UPDATE_CACHE_BEFORE.exists, "real update-check.json existence changed");
+    if (existsNow) {
+      assert.equal(
+        fs.readFileSync(REAL_UPDATE_CACHE, "utf8"),
+        REAL_UPDATE_CACHE_BEFORE.content,
+        "real update-check.json content was modified"
+      );
+    }
+    return REAL_UPDATE_CACHE_BEFORE.exists ? "pre-existing real cache byte-identical" : "real cache never created";
   });
 } finally {
   await cleanup();

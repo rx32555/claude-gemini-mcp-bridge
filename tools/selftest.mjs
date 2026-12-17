@@ -37,6 +37,7 @@ if (!fs.existsSync(path.join(ROOT, "node_modules", "@modelcontextprotocol", "sdk
 const { connect } = await import(pathToFileURL(path.join(ROOT, "tools", "mcp-client.mjs")).href);
 const serverEnv = {
   BRIDGE_DEPTH: "0",
+  BRIDGE_UPDATE_CHECK: "0",
   AGY_PATH: path.join(ROOT, "tools", "__nonexistent-agy__"),
   CLAUDE_PATH: path.join(ROOT, "tools", "__nonexistent-claude__"),
 };
