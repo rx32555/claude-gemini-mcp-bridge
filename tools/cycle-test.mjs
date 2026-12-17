@@ -385,6 +385,7 @@ try {
 
     const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "high" } });
     assert.equal(del.isError, undefined, `delegation failed: ${del.content[0]?.text}`);
+    assert.doesNotMatch(del.content[0]?.text ?? "", /has no `effort:`/, "no missing-effort note when effort is set");
     await waitForTask(client, "T-0002");
 
     const afterOverride = readFakeLog();
@@ -432,6 +433,8 @@ try {
 
     const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0003" } });
     assert.equal(del.isError, undefined, `delegation failed: ${del.content[0]?.text}`);
+    // T-0003 has no effort: in its header -> the reply says so and names the model that will be used.
+    assert.match(del.content[0]?.text ?? "", /T-0003 has no `effort:` in its header, so it runs on gemini-4-neon-xhigh/);
     const { state, statusText } = await waitForTask(client, "T-0003");
 
     assert.equal(state.files?.measured, true, "files changed must be measured");

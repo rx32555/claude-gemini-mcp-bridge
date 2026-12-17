@@ -717,7 +717,11 @@ function registerGemini(server) {
         "Launches Gemini (Antigravity CLI, `agy -p`) in the background to execute board/tasks/<task_id>.md. Returns at once. " +
         "Gemini writes its report to board/results/<task_id>.md. Wait with tools/wait.mjs (in a terminal) or gemini_wait (without a terminal), or check gemini_status. " +
         "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/. " +
-        "Reasoning effort: the task header's `effort:` or this call's `effort` (low, medium, high, xhigh); empty = the configured model.",
+        "Reasoning effort: set `effort:` in every task header (or this call's `effort` for one round); empty = the configured " +
+        "model. Each level costs several times the one below, so choose by difficulty: medium = fully specified, mechanical work " +
+        "(docs, renames, config, following an existing pattern, a fix whose exact change the task spells out); high = the usual " +
+        "choice (ordinary features and bug fixes with tests, changes across a few files); xhigh = hard debugging, subtle logic " +
+        "(money, dates, concurrency, parsing), design left to Gemini, or a round that failed for lack of reasoning; low = trivial checks.",
       inputSchema: {
         task_id: z.string().describe("Task id, e.g. T-0001"),
         note: z.string().optional().describe("Extra instruction for this round (optional)"),
@@ -824,6 +828,10 @@ function registerGemini(server) {
           `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}, narration ${AGY_NARRATE ? "on" : "off"}.\n` +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
+          (chosen.effort
+            ? ""
+            : `Note: ${task_id} has no \`effort:\` in its header, so it runs on ${model || "agy's default model"} as configured. ` +
+              "Set effort: low, medium, high or xhigh in the task (see this tool's description) to match the cost to the task.\n") +
           environment.warnings.map((w) => `Note: ${w}\n`).join("") +
           (roundError
             ? `Note: the round could not be saved in board/rounds/ (${roundError}).\n`
