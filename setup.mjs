@@ -34,6 +34,49 @@ const interactive = (process.stdin.isTTY || flags.has("--interactive")) && !flag
 const timeoutArg = process.argv.slice(2).find((a) => a.startsWith("--timeout="));
 const TIMEOUT = timeoutArg ? Math.max(0, Number(timeoutArg.split("=")[1]) || 0) : 10;
 const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
+let pipedLines = null;
+let pipedDone = false;
+const pipedWaiters = [];
+if (rl && !process.stdin.isTTY) {
+  // Piped --interactive input may arrive all at once while synchronous checks run between prompts: buffer lines so none are dropped.
+  pipedLines = [];
+  rl.on("line", (line) => {
+    if (pipedWaiters.length) pipedWaiters.shift()(line);
+    else pipedLines.push(line);
+  });
+  rl.on("close", () => {
+    pipedDone = true;
+    while (pipedWaiters.length) pipedWaiters.shift()(null);
+  });
+}
+
+function nextPipedLine(prompt, signal) {
+  process.stdout.write(prompt);
+  if (pipedLines.length) {
+    const line = pipedLines.shift();
+    process.stdout.write(`${line}\n`);
+    return Promise.resolve(line);
+  }
+  if (pipedDone) {
+    process.stdout.write("\n");
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const idx = pipedWaiters.indexOf(onLine);
+      if (idx >= 0) pipedWaiters.splice(idx, 1);
+      reject(signal?.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    const onLine = (line) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (line !== null) process.stdout.write(`${line}\n`);
+      else process.stdout.write("\n");
+      resolve(line);
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    pipedWaiters.push(onLine);
+  });
+}
 
 let step = 0;
 const title = (t) => console.log(`\n\x1b[1m[${++step}] ${t}\x1b[0m`);
@@ -44,17 +87,28 @@ const good = (t) => console.log(`    \x1b[32m${fancy ? "✓" : "[ok]"}\x1b[0m ${
 const warn = (t) => console.log(`    \x1b[33m${fancy ? "!" : "[!]"}\x1b[0m ${t}`);
 const bad = (t) => console.log(`    \x1b[31m${fancy ? "✗" : "[x]"}\x1b[0m ${t}`);
 
+let lastAnswerKind = "auto";
+
 async function ask(question, def = "") {
   if (!rl) {
+    lastAnswerKind = "auto";
     info(`${question} → ${def === "" ? "(empty)" : def}`);
     return def;
   }
   const prompt = `    ${question}${def !== "" ? ` [${def}]` : ""}${TIMEOUT ? ` (${TIMEOUT} s)` : ""}: `;
+  const signal = TIMEOUT ? AbortSignal.timeout(TIMEOUT * 1000) : undefined;
   try {
-    const a = (await rl.question(prompt, TIMEOUT ? { signal: AbortSignal.timeout(TIMEOUT * 1000) } : {})).trim();
+    const raw = pipedLines ? await nextPipedLine(prompt, signal) : await rl.question(prompt, signal ? { signal } : {});
+    if (raw === null) {
+      lastAnswerKind = "auto";
+      return def;
+    }
+    const a = raw.trim();
+    lastAnswerKind = a === "" ? "enter" : "typed";
     return a === "" ? def : a;
   } catch (e) {
     if (e?.name !== "AbortError") throw e;
+    lastAnswerKind = "timeout";
     // No answer in time: take the default, so the setup also runs unattended.
     process.stdout.write(`${def === "" ? "(empty)" : def}  (no answer in ${TIMEOUT} s: default)\n`);
     return def;
@@ -82,7 +136,7 @@ function which(name) {
 }
 
 function findExe(envVar, candidates, name) {
-  if (process.env[envVar] && fs.existsSync(process.env[envVar])) return process.env[envVar];
+  if (process.env[envVar]) return fs.existsSync(process.env[envVar]) ? process.env[envVar] : null;
   return candidates.find((c) => c && fs.existsSync(c)) ?? which(name);
 }
 
@@ -125,6 +179,120 @@ function readJson(file) {
 
 function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
+}
+
+function normPath(p) {
+  if (!p) return "";
+  const resolved = path.resolve(p);
+  return WIN ? resolved.toLowerCase() : resolved;
+}
+
+// Compares two file/folder paths by file identity (dev + ino) so Windows subst drives, junctions, symlinks and 8.3
+// short paths match the same underlying file; falls back to normalized path comparison if either does not exist.
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  try {
+    const sa = fs.statSync(a, { bigint: true });
+    const sb = fs.statSync(b, { bigint: true });
+    if (sa.ino !== 0n && sb.ino !== 0n) return sa.dev === sb.dev && sa.ino === sb.ino;
+    return normPath(fs.realpathSync.native(a)) === normPath(fs.realpathSync.native(b));
+  } catch {
+    return normPath(a) === normPath(b);
+  }
+}
+
+const THIS_BRIDGE_SCRIPT = path.join(ROOT, "tools", "bridge.mjs");
+const THIS_BOARD_SCRIPT = path.join(ROOT, "node_modules", "@modelcontextprotocol", "server-filesystem", "dist", "index.js");
+const PATH_ENV_KEYS = new Set([
+  "AGY_PATH",
+  "CLAUDE_PATH",
+  "BRIDGE_WORK_DIR",
+  "BRIDGE_PROJECTS_ROOT",
+  "BRIDGE_PROJECTS_CONFIG",
+]);
+
+function isThisBridgeServer(entry, kind) {
+  if (!entry || !Array.isArray(entry.args) || !entry.args.length) return false;
+  if (kind === "gemini") return sameFile(entry.args[0], THIS_BRIDGE_SCRIPT) && (entry.args[1] ?? "gemini") === "gemini";
+  if (kind === "board") return sameFile(entry.args[0], THIS_BOARD_SCRIPT);
+  return false;
+}
+
+function findBridgeServers(mcpServers, kind) {
+  return Object.entries(mcpServers ?? {})
+    .filter(([, def]) => isThisBridgeServer(def, kind))
+    .map(([name]) => name);
+}
+
+function sameArg(a, b) {
+  if (a === b) return true;
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return path.isAbsolute(a) && path.isAbsolute(b) && sameFile(a, b);
+}
+
+function samePathList(a, b) {
+  const pa = String(a ?? "").split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+  const pb = String(b ?? "").split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+  if (pa.length !== pb.length) return false;
+  return pa.every((p, i) => sameFile(p, pb[i]));
+}
+
+function serversEquivalent(a, b) {
+  if (!a || !b) return false;
+  if (a.command !== b.command && !sameFile(a.command, b.command)) return false;
+  const argsA = Array.isArray(a.args) ? a.args : [];
+  const argsB = Array.isArray(b.args) ? b.args : [];
+  if (argsA.length !== argsB.length) return false;
+  for (let i = 0; i < argsA.length; i++) if (!sameArg(argsA[i], argsB[i])) return false;
+  const envA = a.env ?? {};
+  const envB = b.env ?? {};
+  const keysA = Object.keys(envA).filter((k) => envA[k] !== undefined);
+  const keysB = Object.keys(envB).filter((k) => envB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!(k in envB)) return false;
+    if (envA[k] === envB[k]) continue;
+    if (PATH_ENV_KEYS.has(k) && sameFile(envA[k], envB[k])) continue;
+    if (k === "BRIDGE_PROTECT" && samePathList(envA[k], envB[k])) continue;
+    return false;
+  }
+  return true;
+}
+
+function fmtVal(v) {
+  return v === undefined ? "(unset)" : JSON.stringify(v);
+}
+
+function diffServerEntry(oldDef, newDef, prefix = "") {
+  const changes = [];
+  const p = prefix ? `${prefix}.` : "";
+  if (!oldDef && newDef) return [`${prefix || "server"}: (missing) → added`];
+  if (oldDef && !newDef) return [`${prefix || "server"}: present → (removed)`];
+  if ((oldDef.command ?? "") !== (newDef.command ?? "")) {
+    changes.push(`${p}command: ${fmtVal(oldDef.command)} → ${fmtVal(newDef.command)}`);
+  }
+  const oldArgs = Array.isArray(oldDef.args) ? oldDef.args : [];
+  const newArgs = Array.isArray(newDef.args) ? newDef.args : [];
+  const maxArgs = Math.max(oldArgs.length, newArgs.length);
+  for (let i = 0; i < maxArgs; i++) {
+    if (oldArgs[i] !== newArgs[i]) changes.push(`${p}args[${i}]: ${fmtVal(oldArgs[i])} → ${fmtVal(newArgs[i])}`);
+  }
+  const oldEnv = oldDef.env ?? {};
+  const newEnv = newDef.env ?? {};
+  for (const k of [...new Set([...Object.keys(oldEnv), ...Object.keys(newEnv)])].sort()) {
+    if (oldEnv[k] !== newEnv[k]) changes.push(`${p}env.${k}: ${fmtVal(oldEnv[k])} → ${fmtVal(newEnv[k])}`);
+  }
+  return changes;
+}
+
+function diffConfigFile(oldConf, newConf) {
+  const oldServers = oldConf?.mcpServers ?? {};
+  const newServers = newConf?.mcpServers ?? {};
+  const changes = [];
+  for (const name of [...new Set([...Object.keys(oldServers), ...Object.keys(newServers)])]) {
+    changes.push(...diffServerEntry(oldServers[name], newServers[name], name));
+  }
+  return changes;
 }
 
 console.log("\x1b[1mClaude ⇄ Gemini MCP bridge — setup\x1b[0m");
@@ -206,11 +374,24 @@ if (!agyVersion) {
 }
 if (agyVersion) {
   good(`agy ${agyVersion} (${agy})`);
-  const signedIn = () => run(agy, ["login", "--status"], { timeout: 60000 }).status === 0;
-  if (signedIn()) good("agy is signed in (`agy login --status`).");
-  else if (rl && (await confirm("agy is not signed in. Sign in now with your Google account (opens your browser)?", true))) {
+  const checkLogin = () => {
+    const r = run(agy, ["login", "--status"], { timeout: 60000 });
+    const detail = (r.stdout || r.stderr || "")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join(" — ");
+    return { ok: r.status === 0, detail };
+  };
+  const login = checkLogin();
+  if (login.ok) {
+    good(login.detail ? `agy is signed in (${login.detail}).` : "agy is signed in (`agy login --status`).");
+    info("To switch Google accounts later without re-running setup: run `gemini-account.cmd` (Windows) or `agy logout` + `agy login`.");
+  } else if (rl && (await confirm("agy is not signed in. Sign in now with your Google account (opens your browser)?", true))) {
     run(agy, ["login"], { stdio: "inherit" });
-    if (signedIn()) good("agy is signed in.");
+    const after = checkLogin();
+    if (after.ok) good(after.detail ? `agy is signed in (${after.detail}).` : "agy is signed in.");
     else warn("Still not signed in: run `agy login` in a terminal, then run setup again.");
   } else warn("agy is not signed in: run `agy login` in a terminal (it opens your browser), then run setup again.");
 } else {
@@ -238,71 +419,259 @@ if (claudeVersion) good(`claude ${claudeVersion} (${claude})`);
 
 // ------------------------------------------------------------------ 4. Options
 title("Options (Enter = default)");
-info("agy mode for delegated tasks: accept-edits (edits files), auto, plan (read-only).");
-const mode = await ask("AGY_MODE", "accept-edits");
-const minutes = await ask("AGY_MINUTES (time limit per task)", "20");
-const model = await ask("AGY_MODEL (empty = agy's default)", "");
-info("AGY_SKIP_PERMISSIONS=1 passes --dangerously-skip-permissions: Gemini runs commands (tests, builds) without asking,");
-info("and on Windows without a sandbox. Leave it off unless you accept that risk; read the README first.");
-const skip = await confirm("Let Gemini run commands without asking?", false);
-const projectsRoot = await ask("Folder that holds your projects (tasks with `project:` work in its subfolders)", path.resolve(ROOT, ".."));
-info("Workspace: where PROTOCOL.md, the board (tasks, results, reviews) and projects/ live. The default is work/ inside");
-info("this repository; choose another folder to keep your own tasks and rules in your own repo while this one stays updatable.");
-const workDir = path.resolve(await ask("Workspace folder", path.join(ROOT, "work")));
-const defaultWork = workDir === path.join(ROOT, "work");
+const mcpServersPath = path.join(ROOT, "config", "mcp-servers.json");
+let existingConfig = null;
+if (fs.existsSync(mcpServersPath)) {
+  try {
+    const parsed = readJson(mcpServersPath);
+    if (parsed && typeof parsed === "object" && parsed.mcpServers && typeof parsed.mcpServers === "object") {
+      existingConfig = parsed;
+    }
+  } catch (e) {
+    warn(`Could not read existing config/mcp-servers.json (${e.message}); starting from defaults.`);
+  }
+}
+
+const existingServers = existingConfig?.mcpServers ?? {};
+const existingGeminiEnv = existingServers.gemini?.env ?? {};
+const existingClaudeEnv = existingServers.claude?.env ?? {};
+const existingBoard = existingServers.board ?? null;
+
+const defaultWorkPath = path.join(ROOT, "work");
+const defaultProjectsRoot = path.resolve(ROOT, "..");
+const curMode = existingGeminiEnv.AGY_MODE || "accept-edits";
+const curMinutes = existingGeminiEnv.AGY_MINUTES || "20";
+const curModel = existingGeminiEnv.AGY_MODEL || "";
+const curSkip = existingGeminiEnv.AGY_SKIP_PERMISSIONS === "1";
+const curProjectsRoot = existingGeminiEnv.BRIDGE_PROJECTS_ROOT
+  ? path.resolve(existingGeminiEnv.BRIDGE_PROJECTS_ROOT)
+  : defaultProjectsRoot;
+const curWorkDir = existingGeminiEnv.BRIDGE_WORK_DIR
+  ? path.resolve(existingGeminiEnv.BRIDGE_WORK_DIR)
+  : existingClaudeEnv.BRIDGE_WORK_DIR
+    ? path.resolve(existingClaudeEnv.BRIDGE_WORK_DIR)
+    : existingBoard?.args?.[1] && path.basename(existingBoard.args[1]).toLowerCase() === "board"
+      ? path.resolve(path.dirname(existingBoard.args[1]))
+      : defaultWorkPath;
+
+let keepCurrent = false;
+let explicitUserEdit = false;
+let mode = curMode;
+let minutes = curMinutes;
+let model = curModel;
+let skip = curSkip;
+let projectsRoot = curProjectsRoot;
+let workDir = curWorkDir;
+
+if (existingConfig) {
+  info("Current configuration (from config/mcp-servers.json):");
+  info(`  Workspace: ${curWorkDir}`);
+  info(`  Model: ${curModel || "(agy's default)"}  |  Minutes: ${curMinutes}  |  Mode: ${curMode}`);
+  info(`  Run commands without asking: ${curSkip ? "yes (AGY_SKIP_PERMISSIONS=1)" : "no"}`);
+  keepCurrent = await confirm("Keep the current configuration?", true);
+}
+
+if (!keepCurrent) {
+  info("agy mode for delegated tasks: accept-edits (edits files), auto, plan (read-only).");
+  mode = await ask("AGY_MODE", curMode);
+  if (lastAnswerKind === "typed") explicitUserEdit = true;
+  minutes = await ask("AGY_MINUTES (time limit per task)", String(curMinutes));
+  if (lastAnswerKind === "typed") explicitUserEdit = true;
+  const modelPrompt = curModel
+    ? 'AGY_MODEL (Enter = keep, "-" = agy\'s default)'
+    : "AGY_MODEL (empty = agy's default)";
+  const rawModel = await ask(modelPrompt, curModel);
+  if (lastAnswerKind === "typed") explicitUserEdit = true;
+  model = rawModel === "-" ? "" : rawModel;
+  info("AGY_SKIP_PERMISSIONS=1 passes --dangerously-skip-permissions: Gemini runs commands (tests, builds) without asking,");
+  info("and on Windows without a sandbox. Leave it off unless you accept that risk; read the README first.");
+  skip = await confirm("Let Gemini run commands without asking?", curSkip);
+  if (lastAnswerKind === "typed") explicitUserEdit = true;
+  projectsRoot = await ask("Folder that holds your projects (tasks with `project:` work in its subfolders)", curProjectsRoot);
+  if (lastAnswerKind === "typed") explicitUserEdit = true;
+  info("Workspace: where PROTOCOL.md, the board (tasks, results, reviews) and projects/ live. The default is work/ inside");
+  info("this repository; choose another folder to keep your own tasks and rules in your own repo while this one stays updatable.");
+  const chosenWorkDir = path.resolve(await ask("Workspace folder", curWorkDir));
+  const typedWorkDir = lastAnswerKind === "typed";
+  if (existingConfig && !sameFile(chosenWorkDir, curWorkDir)) {
+    warn(`This changes the workspace folder from ${curWorkDir} to ${chosenWorkDir}.`);
+    info("Your current board and tasks will stay in the previous folder.");
+    if (await confirm("Switch to the new workspace folder?", false)) {
+      workDir = chosenWorkDir;
+      if (typedWorkDir || lastAnswerKind === "typed") explicitUserEdit = true;
+    } else {
+      workDir = curWorkDir;
+      info(`Keeping current workspace folder: ${curWorkDir}`);
+    }
+  } else {
+    workDir = chosenWorkDir;
+    if (typedWorkDir && !existingConfig) explicitUserEdit = true;
+  }
+}
+const defaultWork = sameFile(workDir, defaultWorkPath);
 
 // ------------------------------------------------------------------ 5. Config files
 title("Configuration files");
 const node = process.execPath;
-const geminiEnv = { AGY_MODE: mode, AGY_MINUTES: String(minutes) };
-if (model) geminiEnv.AGY_MODEL = model;
-if (skip) geminiEnv.AGY_SKIP_PERMISSIONS = "1";
-if (agy && agy !== "agy" && path.isAbsolute(agy)) geminiEnv.AGY_PATH = agy;
-if (path.resolve(projectsRoot) !== path.resolve(ROOT, "..")) geminiEnv.BRIDGE_PROJECTS_ROOT = path.resolve(projectsRoot);
-const claudeEnv = { CLAUDE_MINUTES: "10" };
-if (claude && path.isAbsolute(claude) && !/\.(cmd|bat)$/i.test(claude)) claudeEnv.CLAUDE_PATH = claude;
-if (!defaultWork) geminiEnv.BRIDGE_WORK_DIR = claudeEnv.BRIDGE_WORK_DIR = workDir;
+const snippetPath = path.join(ROOT, "config", "claude-desktop.snippet.json");
+const agentsPath = path.join(ROOT, ".agents", "mcp_config.json");
+const projectsConfig = path.join(ROOT, "config", "projects.json");
 
-// Workspace scaffolding: folders, and the protocol and templates copied from this repository only where missing.
-for (const d of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) fs.mkdirSync(path.join(workDir, "board", d), { recursive: true });
-fs.mkdirSync(path.join(workDir, "projects"), { recursive: true });
-if (!defaultWork) {
-  const copies = [["PROTOCOL.md"], ...fs.readdirSync(path.join(ROOT, "work", "board", "templates")).map((f) => ["board", "templates", f])];
-  for (const parts of copies) {
-    const dest = path.join(workDir, ...parts);
-    if (!fs.existsSync(dest)) {
-      fs.copyFileSync(path.join(ROOT, "work", ...parts), dest);
-      good(`workspace: ${parts.join("/")}`);
-    }
+function buildServers() {
+  const geminiEnv = { ...existingGeminiEnv };
+  geminiEnv.AGY_MODE = mode;
+  geminiEnv.AGY_MINUTES = String(minutes);
+  if (model) geminiEnv.AGY_MODEL = model;
+  else delete geminiEnv.AGY_MODEL;
+  if (skip) geminiEnv.AGY_SKIP_PERMISSIONS = "1";
+  else delete geminiEnv.AGY_SKIP_PERMISSIONS;
+  if (agyVersion && agy && agy !== "agy" && path.isAbsolute(agy)) geminiEnv.AGY_PATH = agy;
+  if (!sameFile(path.resolve(projectsRoot), defaultProjectsRoot)) {
+    geminiEnv.BRIDGE_PROJECTS_ROOT = path.resolve(projectsRoot);
+  } else {
+    delete geminiEnv.BRIDGE_PROJECTS_ROOT;
   }
-}
 
-const servers = {
-  board: {
+  const claudeEnv = { ...existingClaudeEnv };
+  if (claudeEnv.CLAUDE_MINUTES === undefined) claudeEnv.CLAUDE_MINUTES = "10";
+  if (claudeVersion && claude && path.isAbsolute(claude) && !/\.(cmd|bat)$/i.test(claude)) claudeEnv.CLAUDE_PATH = claude;
+
+  if (!defaultWork) {
+    geminiEnv.BRIDGE_WORK_DIR = workDir;
+    claudeEnv.BRIDGE_WORK_DIR = workDir;
+  } else {
+    delete geminiEnv.BRIDGE_WORK_DIR;
+    delete claudeEnv.BRIDGE_WORK_DIR;
+  }
+
+  const boardDef = {
     command: node,
     args: [
-      path.join(ROOT, "node_modules", "@modelcontextprotocol", "server-filesystem", "dist", "index.js"),
+      THIS_BOARD_SCRIPT,
       path.join(workDir, "board"),
       path.join(workDir, "projects"),
     ],
-  },
-  gemini: { command: node, args: [path.join(ROOT, "tools", "bridge.mjs"), "gemini"], env: geminiEnv },
-  claude: { command: node, args: [path.join(ROOT, "tools", "bridge.mjs"), "claude"], env: claudeEnv },
-};
-writeJson(path.join(ROOT, "config", "mcp-servers.json"), { mcpServers: servers });
-good("config/mcp-servers.json (all three servers, with absolute paths for this machine)");
-writeJson(path.join(ROOT, "config", "claude-desktop.snippet.json"), { mcpServers: { board: servers.board, gemini: servers.gemini } });
-good("config/claude-desktop.snippet.json (what Claude needs: board + gemini)");
-writeJson(path.join(ROOT, ".agents", "mcp_config.json"), { mcpServers: { board: servers.board, claude: servers.claude } });
-good(".agents/mcp_config.json (what Antigravity needs when it opens this folder: board + claude)");
-const projectsConfig = path.join(ROOT, "config", "projects.json");
-if (!fs.existsSync(projectsConfig)) {
-  writeJson(projectsConfig, {
-    _help: "Per-project environment passed to Gemini for tasks with `project:`. See config/projects.example.json. Never put passwords or tokens here.",
-    projects: {},
+  };
+  if (existingBoard?.env) boardDef.env = { ...existingBoard.env };
+
+  return {
+    board: boardDef,
+    gemini: { command: node, args: [THIS_BRIDGE_SCRIPT, "gemini"], env: geminiEnv },
+    claude: { command: node, args: [THIS_BRIDGE_SCRIPT, "claude"], env: claudeEnv },
+  };
+}
+
+let servers;
+if (keepCurrent) {
+  const fallback = buildServers();
+  servers = {
+    board: existingServers.board ?? fallback.board,
+    gemini: existingServers.gemini ?? fallback.gemini,
+    claude: existingServers.claude ?? fallback.claude,
+  };
+  good("Keeping existing configuration: config/mcp-servers.json, config/claude-desktop.snippet.json and .agents/mcp_config.json left unchanged.");
+} else {
+  servers = buildServers();
+  const allMcpServers = { ...existingServers, ...servers };
+  const targets = [
+    {
+      file: mcpServersPath,
+      label: "config/mcp-servers.json",
+      desc: "config/mcp-servers.json (all three servers, with absolute paths for this machine)",
+      data: { mcpServers: allMcpServers },
+    },
+    {
+      file: snippetPath,
+      label: "config/claude-desktop.snippet.json",
+      desc: "config/claude-desktop.snippet.json (what Claude needs: board + gemini)",
+      data: { mcpServers: { board: servers.board, gemini: servers.gemini } },
+    },
+    {
+      file: agentsPath,
+      label: ".agents/mcp_config.json",
+      desc: ".agents/mcp_config.json (what Antigravity needs when it opens this folder: board + claude)",
+      data: { mcpServers: { board: servers.board, claude: servers.claude } },
+    },
+  ];
+
+  const planned = targets.map((t) => {
+    const nextText = JSON.stringify(t.data, null, 2) + "\n";
+    if (!fs.existsSync(t.file)) return { ...t, status: "new", nextText, changes: [] };
+    const prevText = fs.readFileSync(t.file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+    if (prevText === nextText) return { ...t, status: "same", nextText, changes: [] };
+    let changes = [];
+    try {
+      changes = diffConfigFile(JSON.parse(prevText), t.data);
+    } catch {
+      changes = ["(existing file was not valid JSON)"];
+    }
+    if (!changes.length) changes = ["(formatting or key order changed)"];
+    return { ...t, status: "changed", nextText, changes };
   });
-  good("config/projects.json (empty; see projects.example.json)");
-} else info("config/projects.json already exists: left as is.");
+
+  const changedFiles = planned.filter((p) => p.status === "changed");
+  let allowWrite = true;
+  if (changedFiles.length) {
+    warn("The following configuration changes would overwrite existing files:");
+    for (const p of changedFiles) {
+      info(`  ${p.label}:`);
+      for (const line of p.changes) info(`    ${line}`);
+    }
+    allowWrite = await confirm("Save these changes (backups will be created first)?", explicitUserEdit);
+  }
+
+  if (!allowWrite) {
+    warn("Configuration files were not overwritten; keeping existing settings.");
+    if (existingConfig) {
+      servers = {
+        board: existingServers.board ?? servers.board,
+        gemini: existingServers.gemini ?? servers.gemini,
+        claude: existingServers.claude ?? servers.claude,
+      };
+      workDir = curWorkDir;
+    }
+  } else {
+    // Workspace scaffolding: folders, and the protocol and templates copied from this repository only where missing.
+    for (const d of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) fs.mkdirSync(path.join(workDir, "board", d), { recursive: true });
+    fs.mkdirSync(path.join(workDir, "projects"), { recursive: true });
+    if (!defaultWork) {
+      const copies = [["PROTOCOL.md"], ...fs.readdirSync(path.join(ROOT, "work", "board", "templates")).map((f) => ["board", "templates", f])];
+      for (const parts of copies) {
+        const dest = path.join(workDir, ...parts);
+        if (!fs.existsSync(dest)) {
+          fs.copyFileSync(path.join(ROOT, "work", ...parts), dest);
+          good(`workspace: ${parts.join("/")}`);
+        }
+      }
+    }
+
+    const bakStamp = stamp();
+    for (const p of planned) {
+      if (p.status === "same") {
+        info(`${p.label} is already up to date (unchanged).`);
+        continue;
+      }
+      if (p.status === "changed") {
+        const bak = `${p.file}.bak-${bakStamp}`;
+        fs.copyFileSync(p.file, bak);
+        good(`Backup: ${path.basename(bak)}`);
+      }
+      writeJson(p.file, p.data);
+      good(p.desc);
+    }
+    if (!fs.existsSync(projectsConfig)) {
+      if (servers.gemini.env?.BRIDGE_PROJECTS_CONFIG) {
+        info(`Using projects config from BRIDGE_PROJECTS_CONFIG (${servers.gemini.env.BRIDGE_PROJECTS_CONFIG}).`);
+      } else {
+        writeJson(projectsConfig, {
+          _help: "Per-project environment passed to Gemini for tasks with `project:`. See config/projects.example.json. Never put passwords or tokens here.",
+          projects: {},
+        });
+        good("config/projects.json (empty; see projects.example.json)");
+      }
+    } else info("config/projects.json already exists: left as is.");
+  }
+}
 
 // ------------------------------------------------------------------ 6. Claude Desktop
 title("Claude Desktop");
@@ -322,26 +691,77 @@ if (flags.has("--no-desktop")) info("Skipped (--no-desktop). To add it by hand, 
 else if (!found.length) info("Claude Desktop's config folder was not found. If you use it, merge config/claude-desktop.snippet.json by hand.");
 else
   for (const file of found) {
-    if (!(await confirm(`Add the "board" and "gemini" servers to ${file}?`, true))) continue;
     let conf = {};
-    if (fs.existsSync(file)) {
+    const existed = fs.existsSync(file);
+    if (existed) {
       try {
         conf = readJson(file);
       } catch (e) {
-        bad(`Could not read it as JSON (${e.message}); not touched. Merge config/claude-desktop.snippet.json by hand.`);
+        bad(`Could not read ${file} as JSON (${e.message}); not touched. Merge config/claude-desktop.snippet.json by hand.`);
         continue;
       }
-      fs.copyFileSync(file, `${file}.bak-${stamp()}`);
-      good(`Backup: ${path.basename(file)}.bak-…`);
     }
     conf.mcpServers ??= {};
+
+    const existingMatches = {
+      board: findBridgeServers(conf.mcpServers, "board"),
+      gemini: findBridgeServers(conf.mcpServers, "gemini"),
+    };
     for (const name of ["board", "gemini"]) {
+      if (existingMatches[name].length > 1) {
+        warn(`Multiple entries for this bridge's "${name}" server found in ${file} (${existingMatches[name].join(", ")}).`);
+      }
+    }
+
+    const allAlreadySame = ["board", "gemini"].every((name) => {
+      const matches = existingMatches[name];
+      if (!matches.length) return false;
+      const primary = matches.includes(name) ? name : matches[0];
+      return serversEquivalent(conf.mcpServers[primary], servers[name]);
+    });
+
+    if (allAlreadySame) {
+      const bKey = existingMatches.board.includes("board") ? "board" : existingMatches.board[0];
+      const gKey = existingMatches.gemini.includes("gemini") ? "gemini" : existingMatches.gemini[0];
+      good(`Already configured in ${file} as "${bKey}" and "${gKey}" (no changes).`);
+      continue;
+    }
+
+    const neitherPresent = !existingMatches.board.length && !existingMatches.gemini.length;
+    if (neitherPresent && !(await confirm(`Add the "board" and "gemini" servers to ${file}?`, true))) continue;
+
+    let changed = false;
+    for (const name of ["board", "gemini"]) {
+      const matches = existingMatches[name];
+      if (matches.length) {
+        const matchedKey = matches.includes(name) ? name : matches[0];
+        const curDef = conf.mcpServers[matchedKey];
+        if (serversEquivalent(curDef, servers[name])) {
+          good(`"${matchedKey}" is already configured for this bridge in ${file} (no changes).`);
+          continue;
+        }
+        warn(`"${matchedKey}" in ${file} points to this bridge, with differences:`);
+        for (const line of diffServerEntry(curDef, servers[name], matchedKey)) info(`  ${line}`);
+        if (await confirm(`Update "${matchedKey}" in ${file}?`, explicitUserEdit)) {
+          conf.mcpServers[matchedKey] = servers[name];
+          good(`Updated "${matchedKey}".`);
+          changed = true;
+        } else {
+          info(`Keeping "${matchedKey}" as is.`);
+        }
+        continue;
+      }
+
+      if (!neitherPresent && !conf.mcpServers[name]) {
+        if (!(await confirm(`Add "${name}" to ${file}?`, true))) continue;
+      }
+
       let key = name;
       const existing = conf.mcpServers[name];
-      if (existing && JSON.stringify(existing) !== JSON.stringify(servers[name])) {
+      if (existing) {
         if (!(await confirm(`A different "${name}" server is already configured there. Replace it?`, false))) {
           key = `${name}-bridge`;
-          if (conf.mcpServers[key] && JSON.stringify(conf.mcpServers[key]) !== JSON.stringify(servers[name])) {
+          if (conf.mcpServers[key]) {
             warn(`"${name}" and "${key}" are both taken by other servers: left as they were. Merge config/claude-desktop.snippet.json by hand.`);
             continue;
           }
@@ -352,11 +772,20 @@ else
         }
       }
       conf.mcpServers[key] = servers[name];
+      changed = true;
       if (key !== name) good(`Added as "${key}".`);
     }
-    writeJson(file, conf);
-    good(`Updated ${file}`);
-    desktopDone = true;
+
+    if (changed) {
+      if (existed) {
+        const bak = `${file}.bak-${stamp()}`;
+        fs.copyFileSync(file, bak);
+        good(`Backup: ${path.basename(bak)}`);
+      }
+      writeJson(file, conf);
+      good(`Updated ${file}`);
+      desktopDone = true;
+    }
   }
 
 // ------------------------------------------------------------------ 7. Claude Code CLI
@@ -367,21 +796,57 @@ else if (WIN && /\.(cmd|bat)$/i.test(claude))
   // An npm-installed claude is a .cmd shim, and cmd.exe would mangle the JSON argument: leave it to the user.
   info("claude is an npm shim here: add the servers by hand with `claude mcp add-json` (see config/claude-desktop.snippet.json).");
 else if (await confirm("Also register \"board\" and \"gemini\" in the Claude Code CLI (user scope)?", false)) {
+  let claudeServers = {};
+  const claudeJson = path.join(HOME, ".claude.json");
+  if (fs.existsSync(claudeJson)) {
+    try {
+      claudeServers = readJson(claudeJson)?.mcpServers ?? {};
+    } catch {}
+  }
   for (const name of ["board", "gemini"]) {
-    const r = run(claude, ["mcp", "add-json", "--scope", "user", name, JSON.stringify({ type: "stdio", ...servers[name] })]);
-    if (r.status === 0) good(`claude mcp add-json ${name}`);
-    else warn(`Could not add "${name}" (${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}). Add it by hand with \`claude mcp add-json\`.`);
+    const matches = findBridgeServers(claudeServers, name);
+    let key = name;
+    if (matches.length) {
+      key = matches.includes(name) ? name : matches[0];
+      if (serversEquivalent(claudeServers[key], servers[name])) {
+        good(`Claude Code CLI: "${key}" is already configured for this bridge (no changes).`);
+        continue;
+      }
+      warn(`Claude Code CLI: "${key}" points to this bridge, with differences:`);
+      for (const line of diffServerEntry(claudeServers[key], servers[name], key)) info(`  ${line}`);
+      if (!(await confirm(`Update "${key}" in the Claude Code CLI?`, explicitUserEdit))) {
+        info(`Keeping "${key}" as is.`);
+        continue;
+      }
+    } else if (claudeServers[name]) {
+      if (!(await confirm(`A different "${name}" server is already configured in the Claude Code CLI. Replace it?`, false))) {
+        key = `${name}-bridge`;
+        if (claudeServers[key]) {
+          warn(`"${name}" and "${key}" are both taken in the Claude Code CLI: left as they were.`);
+          continue;
+        }
+        if (!(await confirm(`Add it as "${key}" instead?`, true))) {
+          warn(`"${name}" left as it was.`);
+          continue;
+        }
+      }
+    }
+    const r = run(claude, ["mcp", "add-json", "--scope", "user", key, JSON.stringify({ type: "stdio", ...servers[name] })]);
+    if (r.status === 0) good(`claude mcp add-json ${key}`);
+    else warn(`Could not add "${key}" (${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}). Add it by hand with \`claude mcp add-json\`.`);
   }
 }
 
 // ------------------------------------------------------------------ 8. Sample task
 title("Sample task");
-const sample = path.join(workDir, "board", "tasks", "T-0001.md");
+const tasksDir = path.join(workDir, "board", "tasks");
+const sample = path.join(tasksDir, "T-0001.md");
 if (flags.has("--no-sample")) info("Skipped (--no-sample).");
-else if (fs.readdirSync(path.join(workDir, "board", "tasks")).some((f) => /^T-\d{4}\.md$/.test(f))) info("The board already has tasks: no sample created.");
+else if (!fs.existsSync(tasksDir)) info(`Workspace tasks folder not found (${tasksDir}): no sample created.`);
+else if (fs.readdirSync(tasksDir).some((f) => /^T-\d{4}\.md$/.test(f))) info("The board already has tasks: no sample created.");
 else if (await confirm("Create sample task T-0001 (Gemini writes one small file)?", true)) {
   fs.copyFileSync(path.join(ROOT, "work", "board", "templates", "example-task.md"), sample);
-  good(`${path.relative(ROOT, sample)}`);
+  good(`${defaultWork ? path.relative(ROOT, sample) : sample}`);
 }
 
 // ------------------------------------------------------------------ 9. Self-test

@@ -39,7 +39,9 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
 3. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
    To watch Gemini live, in a terminal: `node tools/watch.mjs`.
 
-You only need **Claude Desktop** (or another MCP client) installed and signed in beforehand.
+You only need **Claude Desktop** (or another MCP client) installed and signed in beforehand. To switch Google accounts
+later without re-running the wizard, use `gemini-account.cmd` (Windows) or `agy logout` / `agy login`; re-running the
+wizard keeps your existing configuration by default.
 
 ## How it works
 
@@ -74,10 +76,11 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
 | `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
+| `tools/setup-test.mjs` | Isolated tests for `setup.mjs` (`npm run test:setup`) in a temp folder: fresh install, preserving custom config under `--yes`, Claude Desktop deduplication across aliases/links, and foreign server handling. |
 | `tools/fake-agy.mjs` | Offline test double for `agy` driven by a scenario JSON file (`FAKE_AGY_SCENARIO`). Never uses the network. |
 | `gemini-account.cmd` | Windows menu to sign in, sign out or switch the Google account `agy` uses (and so the bridge), and to see the current account and remaining quota. English, or Spanish on a Spanish-region Windows (`BRIDGE_LANG=en\|es` forces one). Elsewhere: `agy login`, `agy logout`, `agy login --status`, `agy usage`. |
 
-Run `npm test` to execute both `tools/selftest.mjs` and `tools/cycle-test.mjs` offline without an account or Gemini quota (`npm run test:cycle` runs only the full-cycle test).
+Run `npm test` to execute `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` offline without an account or Gemini quota (`npm run test:cycle` and `npm run test:setup` run those suites individually).
 
 ### Reasoning effort per task
 

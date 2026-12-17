@@ -10,8 +10,9 @@
   },
   "scripts": {
     "setup": "node setup.mjs",
-    "test": "node tools/selftest.mjs && node tools/cycle-test.mjs",
+    "test": "node tools/selftest.mjs && node tools/cycle-test.mjs && node tools/setup-test.mjs",
     "test:cycle": "node tools/cycle-test.mjs",
+    "test:setup": "node tools/setup-test.mjs",
     "board": "node tools/board.mjs",
     "watch": "node tools/watch.mjs"
   },

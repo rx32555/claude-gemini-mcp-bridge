@@ -91,12 +91,27 @@ Things learned while building and using the bridge. Versions matter: these were 
   tools and the commands it ran). A `do_not_touch` path changed with no trace of Gemini is reported separately (it is
   usually the planner's parallel work).
 
+## Setup wizard: identifying existing bridge servers
+
+- On Windows, a `subst` drive or directory junction exposes the same file under a different path, and
+  `fs.realpathSync.native` does not always resolve `subst` drives back to the underlying path. To recognize that an
+  existing entry in Claude Desktop (or Claude Code CLI) is already this bridge — even under another name (e.g.
+  `myboard`) or another drive/link path — `setup.mjs` compares the **file identity** of `args[0]` against this copy's
+  `tools/bridge.mjs` (for `gemini`, requiring `args[1]` to be `"gemini"` or omitted) or
+  `node_modules/@modelcontextprotocol/server-filesystem/dist/index.js` (for `board`) using
+  `fs.statSync(..., { bigint: true })` and checking that `dev` and `ino` match. If either file does not exist on disk,
+  it falls back to normalized path comparison (case-insensitive on Windows).
+- Equivalent entries are left untouched; differing entries for the same bridge offer an in-place update under their
+  existing name instead of adding `gemini-bridge` or `board-bridge`. The `-bridge` suffix is only used when the default
+  name is already taken by a different server that is not this bridge.
+
 ## Tests without quota
 
-- `npm test` runs `tools/selftest.mjs` followed by `tools/cycle-test.mjs` (`npm run test:cycle` runs only the latter) in
-  temporary folders under `os.tmpdir()`, with no account, quota, or network access. Both reset `BRIDGE_DEPTH=0` so they
-  also pass when run by an agent launched by the bridge, and override `AGY_PATH` / `CLAUDE_PATH` so the real CLIs are
-  never invoked.
+- `npm test` runs `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` (`npm run test:cycle` and
+  `npm run test:setup` run the latter two individually) in temporary folders under `os.tmpdir()`, with no account,
+  quota, or network access. They reset `BRIDGE_DEPTH=0` so they also pass when run by an agent launched by the bridge,
+  and override `AGY_PATH` / `CLAUDE_PATH` (and `APPDATA` / `LOCALAPPDATA` / `HOME` / `USERPROFILE` in `setup-test.mjs`)
+  so the real CLIs and real user configs are never touched.
 - When `AGY_PATH` or `CLAUDE_PATH` ends in `.mjs` or `.js`, `tools/bridge.mjs` spawns it with `process.execPath` instead
   of directly, so the test double runs without a shell on Windows, macOS, and Linux.
 - **What `tools/fake-agy.mjs` imitates:** headless `agy -p` flags (`--output-format text|json|stream-json`,
