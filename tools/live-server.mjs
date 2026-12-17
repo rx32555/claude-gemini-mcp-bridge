@@ -197,7 +197,10 @@ ${rows}
 
 function renderTaskPage({ taskId, title, state, lines, nonce }) {
   const status = normalizeStatus(state?.status);
-  const fullTitle = title ? `${taskId} · ${title}` : taskId;
+  const round = Number(state?.round) > 0 ? Number(state.round) : 1;
+  const roundLabel = round > 1 ? `r${round}` : "";
+  const taskLabel = roundLabel ? `${taskId} ${roundLabel}` : taskId;
+  const fullTitle = title ? `${taskLabel} · ${title}` : taskLabel;
   const usageText = status !== "running" ? formatUsageSummary(state) : (state?.model ? `model: ${state.model}` : "");
   const renderedLines = lines.map((line, i) => renderHtmlLine(line, i)).join("\n");
 
@@ -226,6 +229,8 @@ function renderTaskPage({ taskId, title, state, lines, nonce }) {
     .dot-g { background: ${COLORS.dotGreen}; }
     .title-text { flex: 1; min-width: 0; color: ${COLORS.titleText}; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .title-text strong { color: ${COLORS.tool}; font-weight: 600; }
+    .round-badge { display: none; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; color: ${COLORS.header}; border: 1px solid ${COLORS.border}; background: ${COLORS.bg}; }
+    .round-badge.visible { display: inline-block; }
     .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; flex-shrink: 0; border: 1px solid ${COLORS.border}; }
     .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .badge-running { color: ${COLORS.narration}; border-color: ${COLORS.narration}; }
@@ -263,13 +268,13 @@ function renderTaskPage({ taskId, title, state, lines, nonce }) {
 <body>
   <header class="titlebar">
     <div class="dots" aria-hidden="true"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
-    <div class="title-text" title="${escapeHtml(fullTitle)}"><strong>${escapeHtml(taskId)}</strong>${title ? ` · ${escapeHtml(title)}` : ""}</div>
+    <div id="title-text" class="title-text" title="${escapeHtml(fullTitle)}"><strong>${escapeHtml(taskId)}</strong><span id="round-badge" class="round-badge${round > 1 ? " visible" : ""}">${escapeHtml(roundLabel)}</span>${title ? ` · ${escapeHtml(title)}` : ""}</div>
     <span id="status-badge" class="badge ${statusBadgeClass}"><span class="badge-dot" aria-hidden="true"></span><span id="status-text">${escapeHtml(status)}</span></span>
     <button id="reconnect-btn" class="bar-btn" type="button">Reconnect</button>
     <button id="copy-btn" class="bar-btn" type="button">Copy log</button>
     <a class="back-link" href="/">All</a>
   </header>
-  <main id="log" data-task="${escapeHtml(taskId)}" data-status="${escapeHtml(status)}" data-rendered="${lines.length}">
+  <main id="log" data-task="${escapeHtml(taskId)}" data-title="${escapeHtml(title)}" data-round="${round}" data-status="${escapeHtml(status)}" data-rendered="${lines.length}">
 ${renderedLines}
   </main>
   <footer class="footer">
@@ -279,6 +284,8 @@ ${renderedLines}
   <script nonce="${nonce}">
     (function () {
       var logEl = document.getElementById("log");
+      var titleTextEl = document.getElementById("title-text");
+      var roundBadgeEl = document.getElementById("round-badge");
       var badgeEl = document.getElementById("status-badge");
       var statusTextEl = document.getElementById("status-text");
       var usageEl = document.getElementById("usage");
@@ -286,6 +293,7 @@ ${renderedLines}
       var copyBtn = document.getElementById("copy-btn");
       var reconnectBtn = document.getElementById("reconnect-btn");
       var taskId = logEl.dataset.task;
+      var taskTitle = logEl.dataset.title || "";
       var rendered = Number(logEl.dataset.rendered || "0");
       var lastStatus = logEl.dataset.status || "running";
       var isDisconnected = false;
@@ -315,6 +323,21 @@ ${renderedLines}
         scrollToBottom();
         updateJumpButton();
       });
+
+      function setRound(round) {
+        var n = Number(round);
+        var label = n > 1 ? "r" + n : "";
+        if (roundBadgeEl) {
+          roundBadgeEl.textContent = label;
+          if (label) roundBadgeEl.classList.add("visible");
+          else roundBadgeEl.classList.remove("visible");
+        }
+        logEl.dataset.round = String(n > 0 ? n : 1);
+        var base = label ? taskId + " " + label : taskId;
+        var full = taskTitle ? base + " · " + taskTitle : base;
+        document.title = full;
+        if (titleTextEl) titleTextEl.title = full;
+      }
 
       function setStatus(status) {
         lastStatus = status;
@@ -445,6 +468,7 @@ ${renderedLines}
           try {
             var data = JSON.parse(e.data);
             if (data && data.model) model = data.model;
+            if (data && data.round != null) setRound(data.round);
           } catch {}
           usageEl.textContent = model ? "model: " + model : "Waiting for output…";
         });
@@ -457,6 +481,7 @@ ${renderedLines}
           try {
             var data = JSON.parse(e.data);
             setStatus(data.status || "finished");
+            if (data && data.round != null) setRound(data.round);
             var summary = formatUsage(data);
             if (summary) usageEl.textContent = summary;
           } catch {

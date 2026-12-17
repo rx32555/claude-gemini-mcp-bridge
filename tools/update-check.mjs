@@ -358,6 +358,30 @@ export function readCachedUpdate({ root, homeDir, cacheFile } = {}) {
   }
 }
 
+export function markUpdateCacheUpToDate({ root, version, source = "git", homeDir, cacheFile } = {}) {
+  try {
+    if (process.env.BRIDGE_UPDATE_CHECK === "0") return null;
+    if (!root || typeof root !== "string") return null;
+
+    const rawVersion = typeof version === "string" && version.trim() ? version.trim() : readPackageInfo(root)?.version;
+    if (!rawVersion || !parseSemver(rawVersion)) return null;
+
+    const rootKey = normalizeRootKey(root);
+    const cachePath = cacheFile || cacheFilePath(homeDir);
+    const entry = {
+      current: rawVersion,
+      latest: rawVersion,
+      newer: false,
+      source,
+      checkedAt: new Date().toISOString(),
+    };
+    writeCacheEntry(cachePath, rootKey, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
 export function formatUpdateNotice(info, root, platform = process.platform) {
   if (!info?.newer || !info.latest || !info.current) return "";
   const setupPath = path.join(root, "setup.mjs");

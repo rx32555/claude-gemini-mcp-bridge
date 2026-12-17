@@ -1002,6 +1002,13 @@ function matchesPatternPrefixOrExact(relPosix, patternSegs) {
   return true;
 }
 
+const MAX_WORKTREE_LIST_ITEMS = 10;
+
+function formatWorktreeList(items, limit = MAX_WORKTREE_LIST_ITEMS) {
+  if (items.length <= limit) return items.join(", ");
+  return `${items.slice(0, limit).join(", ")}, … and ${items.length - limit} more`;
+}
+
 // Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
 // project (or an explicit `from` path resolved against the original project folder, with leading `~` expanded) into
 // the worktree so tests and local configs work without git seeing them as changes. Plain string entries also support
@@ -1666,11 +1673,13 @@ function registerGemini(server) {
         }
         if (worktree.linkedDirs.length) {
           worktreeNotes.push(
-            `Worktree links (shared folders — anything Gemini writes inside them modifies the original target): ${worktree.linkedDirs.join(", ")}.`
+            `Worktree links (${worktree.linkedDirs.length}; shared folders — anything Gemini writes inside them modifies the original target): ${formatWorktreeList(worktree.linkedDirs)}.`
           );
         }
         if (worktree.copiedFiles.length) {
-          worktreeNotes.push(`Worktree copies (isolated files copied into the worktree): ${worktree.copiedFiles.join(", ")}.`);
+          worktreeNotes.push(
+            `Worktree copies (${worktree.copiedFiles.length}; isolated files copied into the worktree): ${formatWorktreeList(worktree.copiedFiles)}.`
+          );
         }
         for (const w of worktree.warnings) worktreeNotes.push(`Note: ${w}`);
       }

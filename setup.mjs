@@ -25,32 +25,40 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { checkForUpdate, formatUpdateNotice, readPackageInfo } from "./tools/update-check.mjs";
+import { checkForUpdate, formatUpdateNotice, markUpdateCacheUpToDate, readPackageInfo } from "./tools/update-check.mjs";
 
-const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const SELF_PATH = fileURLToPath(import.meta.url);
+const ROOT = path.dirname(SELF_PATH);
 const WIN = process.platform === "win32";
 const MAC = process.platform === "darwin";
 const HOME = os.homedir();
-const flags = new Set(process.argv.slice(2));
-const interactive = (process.stdin.isTTY || flags.has("--interactive")) && !flags.has("--yes");
-// Seconds to wait for each answer before taking the default (--timeout=N; 0 = wait forever).
-const timeoutArg = process.argv.slice(2).find((a) => a.startsWith("--timeout="));
-const TIMEOUT = timeoutArg ? Math.max(0, Number(timeoutArg.split("=")[1]) || 0) : 10;
-const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
+let flags = new Set();
+let interactive = false;
+let TIMEOUT = 10;
+let rl = null;
 let pipedLines = null;
 let pipedDone = false;
 const pipedWaiters = [];
-if (rl && !process.stdin.isTTY) {
-  // Piped --interactive input may arrive all at once while synchronous checks run between prompts: buffer lines so none are dropped.
-  pipedLines = [];
-  rl.on("line", (line) => {
-    if (pipedWaiters.length) pipedWaiters.shift()(line);
-    else pipedLines.push(line);
-  });
-  rl.on("close", () => {
-    pipedDone = true;
-    while (pipedWaiters.length) pipedWaiters.shift()(null);
-  });
+
+function initCli() {
+  flags = new Set(process.argv.slice(2));
+  interactive = (process.stdin.isTTY || flags.has("--interactive")) && !flags.has("--yes");
+  // Seconds to wait for each answer before taking the default (--timeout=N; 0 = wait forever).
+  const timeoutArg = process.argv.slice(2).find((a) => a.startsWith("--timeout="));
+  TIMEOUT = timeoutArg ? Math.max(0, Number(timeoutArg.split("=")[1]) || 0) : 10;
+  rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
+  if (rl && !process.stdin.isTTY) {
+    // Piped --interactive input may arrive all at once while synchronous checks run between prompts: buffer lines so none are dropped.
+    pipedLines = [];
+    rl.on("line", (line) => {
+      if (pipedWaiters.length) pipedWaiters.shift()(line);
+      else pipedLines.push(line);
+    });
+    rl.on("close", () => {
+      pipedDone = true;
+      while (pipedWaiters.length) pipedWaiters.shift()(null);
+    });
+  }
 }
 
 function nextPipedLine(prompt, signal) {
@@ -537,7 +545,7 @@ function splitCommandLine(cmdLine) {
   return tokens;
 }
 
-function matchBridgeProcesses(entries, rootDir = ROOT) {
+export function matchBridgeProcesses(entries, rootDir = ROOT) {
   const targetScript = path.join(rootDir, "tools", "bridge.mjs");
   const normTargets = new Set([normPath(targetScript).replace(/\\/g, "/")]);
   try {
@@ -587,7 +595,7 @@ function matchBridgeProcesses(entries, rootDir = ROOT) {
 
 // Detects node processes running `<rootDir>/tools/bridge.mjs` (e.g. Claude Desktop holding node_modules open).
 // Injectable in tests via BRIDGE_TEST_PROCESSES (JSON array of { pid, commandLine } or command-line strings, or "error").
-function findRunningBridgeProcesses(rootDir = ROOT) {
+export function findRunningBridgeProcesses(rootDir = ROOT) {
   if (process.env.BRIDGE_TEST_PROCESSES !== undefined) {
     const raw = process.env.BRIDGE_TEST_PROCESSES.trim();
     if (!raw || raw === "error" || raw === "unavailable") {
@@ -884,6 +892,7 @@ async function runUpdate(bridgeVersion) {
     } else {
       good(`Already up to date with ${upstream} (v${bridgeVersion}; local branch is ${ahead} commit(s) ahead).`);
     }
+    markUpdateCacheUpToDate({ root: ROOT, version: bridgeVersion });
     exitWith(0);
   }
   if (ahead > 0) {
@@ -1039,11 +1048,14 @@ async function runUpdate(bridgeVersion) {
     }
   }
 
+  markUpdateCacheUpToDate({ root: ROOT, version: readPackageVersion(ROOT) });
   console.log("\n\x1b[1mNext steps\x1b[0m");
   info("Quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the new version.");
   exitWith(0);
 }
 
+async function main() {
+initCli();
 const BRIDGE_VERSION = readPackageVersion();
 if (flags.has("--update")) {
   await runUpdate(BRIDGE_VERSION);
@@ -1676,3 +1688,8 @@ if (availableUpdate?.newer) {
 }
 rl?.close();
 process.exit(testOk ? 0 : 1);
+}
+
+if (process.argv[1] && sameFile(process.argv[1], SELF_PATH)) {
+  await main();
+}

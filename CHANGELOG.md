@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Leading `~` home-directory expansion in `worktree_links` `{ "path", "from" }` entries (matching `worktrees_dir`).
 - `tools/worktree.mjs list --stale` (shows only cleanable non-running worktrees — `approved`/`closed`, no task/state on the board, or missing folder with an orphan `bridge/T-NNNN` branch — with suggested `merge` or `discard --yes` commands), `--json` (outputs the list as JSON, combinable with `--stale`), and a footer warning for any project in `config/projects.json` whose in-project `worktrees_dir` is not ignored by git (`git check-ignore`).
 
+### Changed
+- `setup.mjs --update` now refreshes this folder's entry in `~/.claude-gemini-bridge/update-check.json` (`current` and `latest` set to the installed version, `newer: false`, no network, via `markUpdateCacheUpToDate` in `tools/update-check.mjs`) when an update completes cleanly or when the repository is already up to date, leaving the cache untouched on failure or rollback.
+- Live view task pages (`tools/live-server.mjs`) now show the round badge (`r2`, `r3`, …) next to the task ID in `.titlebar` and `<title>` whenever the round is greater than 1, and update it automatically when SSE transitions to a new round.
+- `gemini_delegate_task` now includes the total count in parentheses and summarizes `Worktree links` and `Worktree copies` lists longer than 10 entries with `… and N more` so large wildcard expansions do not inflate Claude's context.
+- `setup.mjs` now exports `findRunningBridgeProcesses` (and `matchBridgeProcesses`) without running the CLI when imported, and `tools/setup-test.mjs` includes a real cross-platform OS process detection test (`Get-CimInstance` on Windows, `ps` on macOS/Linux) in addition to the simulated `BRIDGE_TEST_PROCESSES` cases.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added
