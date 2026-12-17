@@ -47,6 +47,10 @@ const WIN = process.platform === "win32";
 
 const LOCALAPPDATA = process.env.LOCALAPPDATA ?? "";
 const HOME = os.homedir();
+const rawWorktrees = process.env.BRIDGE_WORKTREES_DIR?.trim();
+const WORKTREES_DIR = path.resolve(
+  rawWorktrees ? rawWorktrees.replace(/^~(?=$|[\\/])/, HOME) : path.join(HOME, ".claude-gemini-bridge", "worktrees")
+);
 const AGY =
   process.env.AGY_PATH ||
   firstExisting([WIN ? path.join(LOCALAPPDATA, "agy", "bin", "agy.exe") : "", path.join(HOME, ".local", "bin", "agy")], "agy");
@@ -167,9 +171,11 @@ function getVar(env, name) {
   return k ? env[k] : undefined;
 }
 
-// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null }
+// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreeLinks: [text] }
+const ISOLATION_MODES = ["none", "worktree"];
+
 function projectEnvironment(proj) {
-  const empty = { extra: null, summary: [], warnings: [], minutes: null };
+  const empty = { extra: null, summary: [], warnings: [], minutes: null, isolation: null, isolationError: null, worktreeLinks: [] };
   if (!proj?.name || !fs.existsSync(PROJECTS_CONFIG)) return empty;
   let conf;
   try {
@@ -184,9 +190,37 @@ function projectEnvironment(proj) {
   const summary = [];
   const warnings = [];
   let minutes = null;
+  let isolation = null;
+  let isolationError = null;
+  const worktreeLinks = [];
   if (p.minutes !== undefined) {
     if (Number.isInteger(p.minutes) && p.minutes >= 5 && p.minutes <= 120) minutes = p.minutes;
     else warnings.push(`config/projects.json: "minutes" of ${key} must be an integer from 5 to 120; using the general limit (${AGY_MINUTES} min).`);
+  }
+  if (p.isolation !== undefined && p.isolation !== null) {
+    if (typeof p.isolation !== "string") {
+      isolationError = `config/projects.json: "isolation" of ${key} must be one of: ${ISOLATION_MODES.join(", ")}.`;
+    } else {
+      const iso = p.isolation.trim().toLowerCase();
+      if (iso && !ISOLATION_MODES.includes(iso)) {
+        isolationError = `config/projects.json: invalid isolation "${p.isolation}" for ${key}. Use one of: ${ISOLATION_MODES.join(", ")}.`;
+      } else if (iso) {
+        isolation = iso;
+      }
+    }
+  }
+  if (p.worktree_links !== undefined) {
+    if (!Array.isArray(p.worktree_links)) {
+      warnings.push(`config/projects.json: "worktree_links" of ${key} must be an array of relative paths.`);
+    } else {
+      for (const entry of p.worktree_links) {
+        if (typeof entry !== "string" || !entry.trim()) {
+          warnings.push(`config/projects.json: skipped invalid worktree_links entry for ${key} (expected non-empty text).`);
+          continue;
+        }
+        worktreeLinks.push(entry);
+      }
+    }
   }
   for (const [k, v] of Object.entries(p.env ?? {})) {
     if (typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || /^(path|bridge_.*)$/i.test(k)) {
@@ -211,7 +245,21 @@ function projectEnvironment(proj) {
     extra.PATH = [...folders, getVar(process.env, "PATH") ?? ""].join(path.delimiter);
     summary.push(`PATH starts with ${folders.join(path.delimiter)}`);
   }
-  return { extra: Object.keys(extra).length ? extra : null, summary, warnings, minutes };
+  return { extra: Object.keys(extra).length ? extra : null, summary, warnings, minutes, isolation, isolationError, worktreeLinks };
+}
+
+function resolveIsolation(task_id, proj, taskRaw, projectIso, projectIsoError) {
+  const raw = (taskRaw ?? "").trim();
+  const taskIso = raw.toLowerCase();
+  if (taskIso && !ISOLATION_MODES.includes(taskIso)) {
+    return { error: `${task_id}: Invalid isolation "${raw}". Use one of: ${ISOLATION_MODES.join(", ")}.` };
+  }
+  if (projectIsoError) return { error: `${task_id}: ${projectIsoError}` };
+  const mode = taskIso || projectIso || "none";
+  if (mode === "worktree" && !proj?.name) {
+    return { error: `${task_id}: isolation: worktree only applies to tasks with project: (not work/).` };
+  }
+  return { mode };
 }
 
 function depthGuard() {
@@ -438,8 +486,8 @@ const NARRATE_RULE =
   "about to do and why (like a colleague narrating progress). Keep it brief (no long paragraphs) and do not repeat those " +
   "progress notes in the final result.";
 
-function executorPrompt(task_id, note, proj, round = 1, environment = []) {
-  if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment);
+function executorPrompt(task_id, note, proj, round = 1, environment = [], worktree = null) {
+  if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment, worktree);
   return [
     "You are the EXECUTOR agent in a team of two agents: Claude plans and reviews, you (Gemini) execute.",
     "The current folder is the workspace. Read PROTOCOL.md first and follow it to the letter.",
@@ -455,12 +503,16 @@ function executorPrompt(task_id, note, proj, round = 1, environment = []) {
   ].join("\n");
 }
 
-// Task with `project:`: Gemini runs in the project folder and gets the central board by absolute paths.
-function executorPromptProject(task_id, note, proj, round = 1, environment = []) {
+// Task with `project:`: Gemini runs in the project folder (or its isolated worktree) and gets the central board by absolute paths.
+function executorPromptProject(task_id, note, proj, round = 1, environment = [], worktree = null) {
   const result = boardPath("results", `${task_id}.md`);
+  const workDir = worktree ? worktree.dir : proj.dir;
   return [
     "You are the EXECUTOR agent in a team of two agents: Claude plans and reviews, you (Gemini) execute.",
-    `The current folder is the project ${proj.name} (${proj.dir}).`,
+    worktree
+      ? `The current folder is an isolated git worktree of project ${proj.name} (${workDir}), on branch ${worktree.branch}. ` +
+        `Do NOT touch or modify the original project folder (${proj.dir}): work ONLY inside this worktree.`
+      : `The current folder is the project ${proj.name} (${proj.dir}).`,
     environment.length
       ? `The bridge already set up this project's environment in your console: ${environment.join("; ")}. Use it as is ` +
         "(do not look for another interpreter or repeat these variables in every command); if something is missing or fails, say so in the result."
@@ -470,7 +522,7 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [])
     `- Your task: ${boardPath("tasks", `${task_id}.md`)}. Read all of it.`,
     `- If ${boardPath("reviews", `${task_id}.md`)} exists, this is a new round: apply the changes it asks for.`,
     `- Result template: ${boardPath("templates", "result.md")}.`,
-    `Before touching anything, read ${path.join(proj.dir, "CLAUDE.md")} and ${path.join(proj.dir, "AGENTS.md")} if they exist: inside the project, its rules apply.`,
+    `Before touching anything, read ${path.join(workDir, "CLAUDE.md")} and ${path.join(workDir, "AGENTS.md")} if they exist: inside the project, its rules apply.`,
     "In this project do NOT commit or run any git command that writes, and do NOT touch .git: versioning is Claude's job. " +
       "DO run the checks (tests, linters, builds) that the task and the project's rules require for what you changed, and paste their output in the result.",
     `Write only inside this folder (what the task asks for) and your result in ${result}. Do not modify the task, the review or PROTOCOL.md.`,
@@ -485,9 +537,9 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [])
 
 const jobs = new Map(); // task_id -> state of the run launched by THIS process
 
-// SHA-256 fingerprint of the bridge's own files (and of the target project's .git/hooks and .git/config when the task
-// works in another folder), to detect whether an agent modified them.
-function fingerprint(projectDir) {
+// SHA-256 fingerprint of the bridge's own files (and of the target project's .git/hooks and .git/config — including
+// the common git dir for worktrees — when the task works in another folder), to detect whether an agent modified them.
+function fingerprint(projectDir, workDir = null) {
   const fp = new Map();
   const visit = (p) => {
     if (!fs.existsSync(p)) return;
@@ -504,7 +556,20 @@ function fingerprint(projectDir) {
   visit(path.join(BOARD, "templates"));
   if (!PROJECTS_CONFIG.toLowerCase().startsWith(ROOT.toLowerCase() + path.sep)) visit(PROJECTS_CONFIG);
   for (const p of PROTECT) visit(p);
-  if (projectDir && projectDir !== WORK) for (const r of [".git/hooks", ".git/config"]) visit(path.join(projectDir, r));
+  const dirs = [projectDir, workDir].filter((d, i, arr) => d && d !== WORK && arr.indexOf(d) === i);
+  for (const d of dirs) {
+    for (const r of [".git/hooks", ".git/config"]) visit(path.join(d, r));
+    // A worktree's .git is a file pointing to the common git dir, so hash hooks/ and config there too.
+    const common = git(d, ["rev-parse", "--git-common-dir"]);
+    if (common) {
+      const commonDir = path.resolve(d, common.trim());
+      for (const r of ["hooks", "config"]) visit(path.join(commonDir, r));
+    }
+    if (workDir && d === workDir && workDir !== projectDir) {
+      const dotGit = path.join(d, ".git");
+      if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) visit(dotGit);
+    }
+  }
   return fp;
 }
 
@@ -541,8 +606,12 @@ function projectBusy(name, task_id) {
 // ------------------------------------------------ which files Gemini touched (git status before and after)
 // Snapshot of what git sees as uncommitted changes in the task folder, with a hash per file: a file that was already
 // modified and that Gemini changed again also counts. Whatever .gitignore excludes is not seen.
+function gitRun(dir, args) {
+  return spawnSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+}
+
 function git(dir, args) {
-  const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const r = gitRun(dir, args);
   return r.status === 0 ? r.stdout : null;
 }
 
@@ -555,6 +624,163 @@ function realPath(p) {
     if (parent === abs) return abs;
     return path.join(realPath(parent), path.basename(abs));
   }
+}
+
+function samePath(a, b) {
+  const ra = realPath(a);
+  const rb = realPath(b);
+  return WIN ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+// Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
+// project into the worktree so tests and local configs work without git seeing them as changes.
+function applyWorktreeLinks(projectDir, worktreeDir, links) {
+  const linkedDirs = [];
+  const copiedFiles = [];
+  const warnings = [];
+  for (const raw of links ?? []) {
+    const cleaned = raw.trim().replace(/[\\/]+$/, "");
+    if (!cleaned || path.isAbsolute(cleaned)) {
+      warnings.push(`worktree_links: skipped invalid path "${raw}" (must be a relative path inside the project).`);
+      continue;
+    }
+    const src = path.resolve(projectDir, cleaned);
+    const rel = path.relative(projectDir, src);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      warnings.push(`worktree_links: skipped path "${raw}" (escapes the project folder).`);
+      continue;
+    }
+    const relPosix = rel.split(path.sep).join("/");
+    if (relPosix === ".git" || relPosix.startsWith(".git/")) {
+      warnings.push(`worktree_links: skipped "${relPosix}" (.git cannot be linked).`);
+      continue;
+    }
+    let st;
+    try {
+      st = fs.statSync(src);
+    } catch {
+      warnings.push(`worktree_links: "${relPosix}" does not exist in ${projectDir}; skipped.`);
+      continue;
+    }
+    if (!st.isDirectory() && !st.isFile()) {
+      warnings.push(`worktree_links: "${relPosix}" is neither a folder nor a regular file; skipped.`);
+      continue;
+    }
+    // On Windows a junction is treated by git as a directory (matches trailing-slash patterns like "dir/");
+    // on POSIX a symlink is not a directory, so git only ignores it when the non-trailing pattern matches.
+    const checkArg = st.isDirectory() && WIN ? `${relPosix}/` : relPosix;
+    const ignored = gitRun(worktreeDir, ["check-ignore", "-q", "--", checkArg]).status === 0;
+    if (!ignored) {
+      const posixSlashHint =
+        st.isDirectory() && !WIN && gitRun(worktreeDir, ["check-ignore", "-q", "--", `${relPosix}/`]).status === 0
+          ? ` (tip: remove the trailing "/" in .gitignore so git ignores the symlink too)`
+          : "";
+      warnings.push(`worktree_links: "${relPosix}" is not ignored by git in the worktree (git check-ignore)${posixSlashHint}; skipped.`);
+      continue;
+    }
+    const dest = path.resolve(worktreeDir, rel);
+    let destStat = null;
+    try {
+      destStat = fs.lstatSync(dest);
+    } catch {}
+    if (destStat) {
+      if (st.isDirectory()) {
+        if (destStat.isSymbolicLink() && samePath(dest, src)) {
+          linkedDirs.push(relPosix);
+        } else {
+          warnings.push(`worktree_links: "${relPosix}" already exists in the worktree; skipped.`);
+        }
+      } else if (destStat.isFile() && !destStat.isSymbolicLink()) {
+        copiedFiles.push(relPosix);
+      } else {
+        warnings.push(`worktree_links: "${relPosix}" already exists in the worktree; skipped.`);
+      }
+      continue;
+    }
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (st.isDirectory()) {
+        fs.symlinkSync(src, dest, WIN ? "junction" : "dir");
+        linkedDirs.push(relPosix);
+      } else {
+        fs.copyFileSync(src, dest);
+        copiedFiles.push(relPosix);
+      }
+    } catch (e) {
+      warnings.push(`worktree_links: could not ${st.isDirectory() ? "link" : "copy"} "${relPosix}" (${e.message}); skipped.`);
+    }
+  }
+  return { linkedDirs, copiedFiles, warnings };
+}
+
+// Creates (round 1) or reuses (round 2+) an isolated git worktree for a project task on branch bridge/T-NNNN.
+function ensureWorktree(task_id, proj, links) {
+  const top = git(proj.dir, ["rev-parse", "--show-toplevel"]);
+  if (top === null || !samePath(top.trim(), proj.dir)) {
+    return { error: `Cannot use worktree isolation for ${proj.name}: ${proj.dir} is not a git repository.` };
+  }
+  const head = git(proj.dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (head === null) {
+    return { error: `Cannot use worktree isolation for ${proj.name}: ${proj.dir} has no commits yet. Make an initial commit first.` };
+  }
+  const headSha = head.trim();
+  const projCommon = git(proj.dir, ["rev-parse", "--git-common-dir"]);
+  const projCommonDir = projCommon ? path.resolve(proj.dir, projCommon.trim()) : path.join(proj.dir, ".git");
+
+  const dir = path.join(WORKTREES_DIR, `${proj.name}-${task_id}`);
+  const branch = `bridge/${task_id}`;
+  const branchExists = gitRun(proj.dir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
+  const dirExists = fs.existsSync(dir);
+  const prev = readState(task_id, LOGS);
+  const prevBase = prev?.worktree?.branch === branch && prev?.worktree?.base ? prev.worktree.base : null;
+
+  let base = headSha;
+  let reused = false;
+
+  if (branchExists && dirExists) {
+    const wtBranch = git(dir, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
+    const wtCommon = git(dir, ["rev-parse", "--git-common-dir"]);
+    const wtCommonDir = wtCommon ? path.resolve(dir, wtCommon.trim()) : null;
+    if (!wtCommonDir || !samePath(wtCommonDir, projCommonDir) || wtBranch !== branch) {
+      return {
+        error: `Cannot reuse worktree at ${dir}: it is not a worktree of ${proj.name} on branch ${branch} (found branch ${wtBranch ?? "none"}).`,
+      };
+    }
+    base = prevBase || git(proj.dir, ["merge-base", branch, "HEAD"])?.trim() || git(dir, ["rev-parse", "HEAD"])?.trim() || headSha;
+    reused = true;
+  } else if (branchExists && !dirExists) {
+    gitRun(proj.dir, ["worktree", "prune"]);
+    fs.mkdirSync(WORKTREES_DIR, { recursive: true });
+    const add = gitRun(proj.dir, ["worktree", "add", dir, branch]);
+    if (add.status !== 0) {
+      return { error: `Could not attach worktree ${dir} to existing branch ${branch}: ${(add.stderr || add.stdout || "").trim()}` };
+    }
+    base = prevBase || git(proj.dir, ["merge-base", branch, "HEAD"])?.trim() || git(dir, ["rev-parse", "HEAD"])?.trim() || headSha;
+    reused = true;
+  } else if (!branchExists && dirExists) {
+    return { error: `Cannot create worktree at ${dir}: the folder already exists, but branch ${branch} does not.` };
+  } else {
+    fs.mkdirSync(WORKTREES_DIR, { recursive: true });
+    const add = gitRun(proj.dir, ["worktree", "add", "-b", branch, dir, headSha]);
+    if (add.status !== 0) {
+      return { error: `Could not create worktree ${dir} on branch ${branch}: ${(add.stderr || add.stdout || "").trim()}` };
+    }
+    base = headSha;
+  }
+
+  const dirty = Boolean(git(proj.dir, ["status", "--porcelain=v1"])?.trim());
+  const linkResult = applyWorktreeLinks(proj.dir, dir, links);
+
+  return {
+    dir,
+    branch,
+    base,
+    reused,
+    dirty,
+    linkedDirs: linkResult.linkedDirs,
+    copiedFiles: linkResult.copiedFiles,
+    warnings: linkResult.warnings,
+  };
 }
 
 function gitSnapshot(dir) {
@@ -717,6 +943,7 @@ function registerGemini(server) {
         "Launches Gemini (Antigravity CLI, `agy -p`) in the background to execute board/tasks/<task_id>.md. Returns at once. " +
         "Gemini writes its report to board/results/<task_id>.md. Wait with tools/wait.mjs (in a terminal) or gemini_wait (without a terminal), or check gemini_status. " +
         "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/. " +
+        "With `isolation: worktree` (in the task header or config/projects.json), Gemini runs in an isolated git worktree on branch bridge/<task_id> without touching the original project folder. " +
         "Reasoning effort: set `effort:` in every task header (or this call's `effort` for one round); empty = the configured " +
         "model. Each level costs several times the one below, so choose by difficulty: medium = fully specified, mechanical work " +
         "(docs, renames, config, following an existing pattern, a fix whose exact change the task spells out); high = the usual " +
@@ -739,8 +966,9 @@ function registerGemini(server) {
       if (invalid) return fail(invalid);
       const proj = taskProject(task_id, project);
       if (proj.error) return fail(proj.error);
+      const taskHdr = header(boardPath("tasks", `${task_id}.md`));
       const effortSource = effort?.trim() ? "this call" : "the task header";
-      const chosen = modelFor(effort?.trim() ? effort : header(boardPath("tasks", `${task_id}.md`)).effort);
+      const chosen = modelFor(effort?.trim() ? effort : taskHdr.effort);
       if (chosen.error) return fail(`${task_id}: ${chosen.error} (effort from ${effortSource})`);
       const model = chosen.model;
       if (jobs.get(task_id)?.status === "running") return fail(`Gemini is already working on ${task_id}.`);
@@ -754,12 +982,31 @@ function registerGemini(server) {
           return fail(`Another instance launched ${task_id} ${minutes.toFixed(1)} min ago and it is still running. Wait or check gemini_status.`);
       }
       const environment = projectEnvironment(proj);
+      const iso = resolveIsolation(task_id, proj, taskHdr.isolation, environment.isolation, environment.isolationError);
+      if (iso.error) return fail(iso.error);
+      let worktree = null;
+      if (iso.mode === "worktree") {
+        const wt = ensureWorktree(task_id, proj, environment.worktreeLinks);
+        if (wt.error) return fail(wt.error);
+        worktree = wt;
+      }
+      const workDir = worktree ? worktree.dir : proj.dir;
+      const worktreeState = worktree ? { dir: worktree.dir, branch: worktree.branch, base: worktree.base } : null;
       const limit = environment.minutes ?? AGY_MINUTES;
       const started = new Date().toISOString();
       const projectName = proj.name ?? null;
       const round = startingRound(task_id);
-      jobs.set(task_id, { started, status: "running", project: projectName, round, minutes: limit, model });
-      saveState(task_id, { started, status: "running", project: projectName, round, minutes: limit, model });
+      const runningState = {
+        started,
+        status: "running",
+        project: projectName,
+        round,
+        minutes: limit,
+        model,
+        ...(worktreeState ? { worktree: worktreeState } : {}),
+      };
+      jobs.set(task_id, runningState);
+      saveState(task_id, runningState);
       // Before the git snapshot: what the bridge writes to board/rounds/ must not count as a change by Gemini.
       let saved = null;
       let roundError = null;
@@ -768,21 +1015,22 @@ function registerGemini(server) {
       } catch (e) {
         roundError = e.message;
       }
-      const fpBefore = fingerprint(proj.dir);
-      const gitBefore = gitSnapshot(proj.dir);
+      const fpBefore = fingerprint(proj.dir, workDir);
+      const gitBefore = gitSnapshot(workDir);
       const live = liveFile(task_id);
       try {
         fs.writeFileSync(
           live,
           `Gemini · ${task_id} · round ${round} · ${projectName ?? "work/"} · ${model ?? "agy's default model"} · started ${new Date(started).toLocaleString(undefined, { hour12: false })}\n` +
+            (worktree ? `worktree: ${worktree.dir} · branch ${worktree.branch} from ${worktree.base.slice(0, 7)}\n` : "") +
             (environment.summary.length ? `environment: ${environment.summary.join("; ")}\n` : ""),
           "utf8"
         );
       } catch {}
-      run(AGY, agyArgs(executorPrompt(task_id, note, proj, round, environment.summary), AGY_MODE, limit, AGY_SKIP_PERMISSIONS, "stream-json", model), {
+      run(AGY, agyArgs(executorPrompt(task_id, note, proj, round, environment.summary, worktree), AGY_MODE, limit, AGY_SKIP_PERMISSIONS, "stream-json", model), {
         minutes: limit,
         label: `${task_id}-gemini`,
-        cwd: proj.dir,
+        cwd: workDir,
         live,
         envExtra: environment.extra,
       }).then((r) => {
@@ -794,6 +1042,7 @@ function registerGemini(server) {
           round,
           minutes: limit,
           model,
+          ...(worktreeState ? { worktree: worktreeState } : {}),
           environment: environment.summary,
           ended: new Date().toISOString(),
           status,
@@ -802,8 +1051,8 @@ function registerGemini(server) {
           usage: j?.usage ?? null,
           log: r.log ? path.relative(WORK, r.log) : null,
           response: truncate(j?.response ?? j?.error ?? r.stderr, 3000),
-          integrity: compareFingerprints(fpBefore, fingerprint(proj.dir)),
-          files: filesChanged(task_id, proj.dir, gitBefore, r.stdout),
+          integrity: compareFingerprints(fpBefore, fingerprint(proj.dir, workDir)),
+          files: filesChanged(task_id, workDir, gitBefore, r.stdout),
           steps: agySteps(r.stdout),
         };
         jobs.set(task_id, data);
@@ -822,11 +1071,38 @@ function registerGemini(server) {
           );
         } catch {}
       });
+      const worktreeNotes = [];
+      if (worktree) {
+        worktreeNotes.push(
+          `Worktree: ${worktree.dir} · branch ${worktree.branch} (from ${worktree.base.slice(0, 7)})${worktree.reused ? " [reused]" : ""}.`
+        );
+        if (worktree.dirty) {
+          worktreeNotes.push(
+            `Warning: ${proj.dir} has uncommitted changes that are NOT in the worktree (Gemini will not see them).`
+          );
+        }
+        if (worktree.linkedDirs.length) {
+          worktreeNotes.push(
+            `Worktree links (shared folders — anything Gemini writes inside them modifies the original project): ${worktree.linkedDirs.join(", ")}.`
+          );
+        }
+        if (worktree.copiedFiles.length) {
+          worktreeNotes.push(`Worktree copies (isolated files copied from the original project): ${worktree.copiedFiles.join(", ")}.`);
+        }
+        for (const w of worktree.warnings) worktreeNotes.push(`Note: ${w}`);
+      }
       return ok(
-        `Gemini started ${task_id}, round ${round} (${started}) in ${proj.name ? `project ${proj.name} (${proj.dir})` : "work/"}. ` +
+        `Gemini started ${task_id}, round ${round} (${started}) in ${
+          worktree
+            ? `worktree of project ${proj.name} (${worktree.dir}, branch ${worktree.branch})`
+            : proj.name
+              ? `project ${proj.name} (${proj.dir})`
+              : "work/"
+        }. ` +
           `Model: ${model || "agy's default"}${chosen.effort ? ` (effort ${chosen.effort}, from ${effortSource})` : ""}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
           `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}, narration ${AGY_NARRATE ? "on" : "off"}.\n` +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
+          (worktreeNotes.length ? worktreeNotes.join("\n") + "\n" : "") +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
           (chosen.effort
             ? ""
@@ -838,7 +1114,7 @@ function registerGemini(server) {
             : `This round's note is in board/rounds/${task_id}.notes.md${saved ? `; the previous result, in ${saved}` : ""}.\n`) +
           `To wait without polling (no tokens): run \`node "${path.join(ROOT, "tools", "wait.mjs")}" ${task_id}\` in the background (or call gemini_wait("${task_id}") if you have no terminal); ` +
           "it returns when Gemini finishes, with the status, the result and the files changed." +
-          (gitBefore ? "" : `\nNote: ${proj.dir} is not a git repository; files changed will not be measured.`)
+          (gitBefore ? "" : `\nNote: ${workDir} is not a git repository; files changed will not be measured.`)
       );
     }
   );

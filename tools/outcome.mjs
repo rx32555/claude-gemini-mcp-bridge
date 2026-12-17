@@ -95,6 +95,14 @@ export function usageLine(d) {
   );
 }
 
+// Worktree summary line when a task ran in an isolated git worktree.
+export function worktreeLine(d) {
+  const w = d?.worktree;
+  if (!w?.dir || !w?.branch) return "";
+  const shortBase = w.base ? String(w.base).slice(0, 7) : "";
+  return `   worktree: ${w.dir} · branch ${w.branch}${shortBase ? ` from ${shortBase}` : ""}`;
+}
+
 // Changed-files summary lines (shared by gemini_status, wait.mjs, and gemini_wait).
 export function fileLines(a, { noDataLine = false } = {}) {
   if (!a) {
@@ -136,6 +144,8 @@ export function formatOutcome(task_id, d, { workDir = WORK, boardDir = BOARD, lo
   const lines = [];
   const took = d.ended ? ` in ${((Date.parse(d.ended) - Date.parse(d.started)) / 60000).toFixed(1)} min` : "";
   lines.push(`${task_id}: ${d.status}${took}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : " · work/"} · agy status: ${d.agy_status ?? "—"}`);
+  const wt = worktreeLine(d);
+  if (wt) lines.push(wt);
   const usage = usageLine(d);
   if (usage) lines.push(usage);
 
@@ -217,6 +227,7 @@ export function formatStillRunning(task_id, d, { waitSeconds, boardDir = BOARD, 
   const progress = liveProgress(task_id, { logsDir });
   return [
     `${task_id}: still running${origin} (waited ${waitSeconds} s${elapsedPart})${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : " · work/"}${closing}`,
+    worktreeLine(d),
     usageLine(d),
     progress || "   progress: waiting for first step...",
     `   Call gemini_wait("${task_id}") again to keep waiting.`,
@@ -244,6 +255,7 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
   const progress = running ? liveProgress(task_id, { logsDir }) : "";
   return [
     `${task_id}: ${statusText}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : ""} · started ${d.started}${d.ended ? ` · ended ${d.ended}` : ""} · result on board: ${result}`,
+    worktreeLine(d),
     d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
     usageLine(d),
     ...fileLines(d.files),
