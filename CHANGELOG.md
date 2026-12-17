@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- `fingerprint()` in `tools/bridge.mjs` now also hashes the root launchers (`setup.cmd`, `setup.sh`, `update.cmd`, `update.sh`, `gemini-account.cmd`) and `package-lock.json` (whichever exist) before and after each delegated task so any modification raises an integrity alert.
+
+### Changed
+- `gemini_status` without `task_id` now appends `· ⚠ integrity` when a finished/failed run had a non-`ok` integrity check and `· ⛔ quota` when quota was exhausted (using the same detection as the detailed view, including legacy log fallback), leaving clean and running lines unchanged.
+
+### Fixed
+- `tools/update-check.mjs` now requests `per_page=100` on the GitHub tags API URL (`githubTagsApiUrl`, and also appends `per_page=100` to `BRIDGE_UPDATE_API` when not already set) so repositories with more than 30 tags do not miss newer releases.
+
 ## [1.4.1] - 2026-12-18
 
 ### Changed

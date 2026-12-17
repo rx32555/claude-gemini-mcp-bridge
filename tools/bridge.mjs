@@ -818,7 +818,25 @@ function fingerprint(projectDir, workDir = null) {
     else fp.set(path.relative(ROOT, p), createHash("sha256").update(fs.readFileSync(p)).digest("hex"));
   };
   // .git/hooks and .git/config: a planted hook or alias would run with the permissions of whoever commits next.
-  for (const r of ["tools", ".agents", "config", "CLAUDE.md", "AGENTS.md", "README.md", "package.json", "setup.mjs", ".gitignore", ".git/hooks", ".git/config"])
+  for (const r of [
+    "tools",
+    ".agents",
+    "config",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "README.md",
+    "package.json",
+    "package-lock.json",
+    "setup.mjs",
+    "setup.cmd",
+    "setup.sh",
+    "update.cmd",
+    "update.sh",
+    "gemini-account.cmd",
+    ".gitignore",
+    ".git/hooks",
+    ".git/config",
+  ])
     visit(path.join(ROOT, r));
   // The workspace's protocol and templates (agents must not edit them), the per-project config if it lives elsewhere,
   // and any extra path the user listed in BRIDGE_PROTECT.
@@ -1726,7 +1744,7 @@ function registerGemini(server) {
       description:
         "Shows the status of Gemini runs and whether results are on the board. " +
         "With task_id: full details (progress, model, usage, files changed, agy reply). " +
-        "Without task_id: a compact one-line summary per task (running tasks first, up to 15 most recent).",
+        "Without task_id: a compact one-line summary per task (running tasks first, up to 15 most recent, flagging integrity alerts and exhausted quota).",
       inputSchema: {
         task_id: z.string().optional().describe("Task id (e.g. T-0001) for full details; omit for a one-line summary of recent runs"),
       },
@@ -1752,7 +1770,7 @@ function registerGemini(server) {
         const inMemory = Boolean(state && jobs.get(id)?.started === state.started);
         return { task_id: id, state, inMemory };
       });
-      const summary = formatStatusSummary(entries, { defaultMinutes: AGY_MINUTES, boardDir: BOARD });
+      const summary = formatStatusSummary(entries, { defaultMinutes: AGY_MINUTES, workDir: WORK, boardDir: BOARD, logsDir: LOGS });
       return ok(`${summary}\n\nbridge ${BRIDGE_VERSION}${updateNotice ? `\n${updateNotice}` : ""}`);
     }
   );

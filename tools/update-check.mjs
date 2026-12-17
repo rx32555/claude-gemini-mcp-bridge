@@ -76,10 +76,20 @@ export function parseGitHubRepo(rawUrl) {
   return { owner, repo };
 }
 
+function withPerPage(rawUrl, perPage = 100) {
+  try {
+    const u = new URL(rawUrl);
+    if (!u.searchParams.has("per_page")) u.searchParams.set("per_page", String(perPage));
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function githubTagsApiUrl(rawUrl) {
   const parsed = parseGitHubRepo(rawUrl);
   if (!parsed) return null;
-  return `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/tags`;
+  return `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/tags?per_page=100`;
 }
 
 function resolveHome(homeDir) {
@@ -227,8 +237,9 @@ async function fetchLatestFromGit(root, opts) {
 
 async function fetchLatestFromGitHub(pkgInfo, { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
   const apiOverride = typeof process.env.BRIDGE_UPDATE_API === "string" ? process.env.BRIDGE_UPDATE_API.trim() : "";
-  const url = apiOverride || githubTagsApiUrl(pkgInfo.repositoryUrl || pkgInfo.homepage);
-  if (!url) return null;
+  const rawUrl = apiOverride || githubTagsApiUrl(pkgInfo.repositoryUrl || pkgInfo.homepage);
+  if (!rawUrl) return null;
+  const url = withPerPage(rawUrl);
 
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();

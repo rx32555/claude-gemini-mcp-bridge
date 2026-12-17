@@ -58,8 +58,10 @@ Things learned while building and using the bridge. Versions matter: these were 
   effort on `xhigh`).
 - If a run fails with a quota error (`RESOURCE_EXHAUSTED`, `quota reached`, etc., e.g.
   `RESOURCE_EXHAUSTED (code 429): Individual quota reached. … Resets in 109h37m3s.`), `tools/outcome.mjs` detects it
-  and surfaces a `⛔ quota exhausted · resets in … (<local time>)` line in `gemini_status`, `gemini_wait`, and
-  `tools/wait.mjs`, with verdict `needs attention (quota exhausted)`.
+  and surfaces a `⛔ quota exhausted · resets in … (<local time>)` line in `gemini_status` (with `task_id`),
+  `gemini_wait`, and `tools/wait.mjs`, with verdict `needs attention (quota exhausted)`. In the compact one-line summary
+  (`gemini_status` without `task_id`), finished/failed runs append `· ⚠ integrity` when integrity is not `ok` and
+  `· ⛔ quota` when quota was exhausted.
 
 ## agy 1.5.30 quirks
 
@@ -196,7 +198,12 @@ Things learned while building and using the bridge. Versions matter: these were 
   the project root itself or `.git/`), so the original repo's `git status` remains clean during and after the task.
   `tools/worktree.mjs` (`diff`, `merge`, `discard`) reads the saved `state.worktree.dir` and accepts paths under either
   `WORKTREES_DIR` or the project's configured `worktrees_dir`.
-- **Integrity fingerprint on worktrees**: a linked worktree's `.git` is a file pointing to the repo's common git dir, so
+- **Integrity fingerprint (`fingerprint()` in `tools/bridge.mjs`)**: hashes (SHA-256) before and after each delegated
+  task the bridge's folders and root files (`tools/`, `.agents/`, `config/`, `CLAUDE.md`, `AGENTS.md`, `README.md`,
+  `package.json`, `package-lock.json`, `setup.mjs`, `setup.cmd`, `setup.sh`, `update.cmd`, `update.sh`,
+  `gemini-account.cmd`, `.gitignore`, `.git/hooks`, `.git/config`, whichever exist), plus the workspace's `PROTOCOL.md`
+  and `board/templates/`, external `BRIDGE_PROJECTS_CONFIG`, any `BRIDGE_PROTECT` entries, and the target project's
+  `.git/hooks` and `.git/config`. On linked worktrees, `.git` is a file pointing to the repo's common git dir, so
   `tools/bridge.mjs` hashes both that `.git` file and `hooks/` + `config` under `--git-common-dir`.
 
 ## Live view server (`127.0.0.1`)
@@ -221,10 +228,10 @@ Things learned while building and using the bridge. Versions matter: these were 
   1. **Git clone with `origin` remote** (preferred, no hardcoded URL): if `root` is the top level of a git repository
      with an `origin` remote, it runs `git ls-remote --tags --refs origin "v*"` asynchronously with no shell,
      `GIT_TERMINAL_PROMPT=0`, and a 10 s timeout.
-  2. **Non-git / ZIP install (no `origin` remote)**: derives `https://api.github.com/repos/<owner>/<repo>/tags` from
-     `repository` in `package.json` and queries it with `fetch` (10 s timeout, generic `User-Agent:
+  2. **Non-git / ZIP install (no `origin` remote)**: derives `https://api.github.com/repos/<owner>/<repo>/tags?per_page=100`
+     from `repository` in `package.json` and queries it with `fetch` (10 s timeout, generic `User-Agent:
      claude-gemini-mcp-bridge`, no credentials or user data). For offline tests, `BRIDGE_UPDATE_API` overrides the tags
-     endpoint URL.
+     endpoint URL (`per_page=100` is also appended if not already present in its query string).
 - **Strict semver comparison**: only stable `vX.Y.Z` tags are considered (pre-releases and non-semver tags are ignored);
   `newer` is true when the highest tag is greater than `version` in `package.json`.
 - **24 h cache and silent failures**: results—including failures (offline, timeout, missing git, unexpected response)—are

@@ -71,8 +71,9 @@ worktree settings (`isolation`, `worktrees_dir`, `worktree_links`) go in `config
 
 - Do not modify `tools/`, `.agents/` or `config/` unless the user asks.
 - **Do not edit bridge files while Gemini is working** (`CLAUDE.md`, `AGENTS.md`, `README.md`, `package.json`,
-  `setup.mjs`, `.gitignore`, `tools/`, `.agents/`, `config/`): they are part of the integrity fingerprint and
-  `gemini_status` would raise a false alert. Files under `work/` can be edited.
+  `package-lock.json`, `setup.mjs`, `setup.cmd`, `setup.sh`, `update.cmd`, `update.sh`, `gemini-account.cmd`,
+  `.gitignore`, `tools/`, `.agents/`, `config/`): they are part of the integrity fingerprint and `gemini_status` would
+  raise a false alert. Files under `work/` can be edited.
 - **Google's terms for `agy`** (see the README): only the unmodified `agy` binary, headless `agy -p` called as a
   subagent, and documented flags. Do not add new flags or modes (`--agent`, `acp`, `--input-format`…) without checking
   antigravity.google/terms and the FAQ first and without the user's OK. Never read, copy or reuse agy's stored tokens.

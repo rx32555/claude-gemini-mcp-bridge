@@ -410,7 +410,11 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
 export const STATUS_SUMMARY_LIMIT = 15;
 
 // Compact one-line summary entry for gemini_status without task_id.
-export function formatStatusLine(task_id, d, { inMemory = false, defaultMinutes = 20, boardDir = BOARD, now = Date.now() } = {}) {
+export function formatStatusLine(
+  task_id,
+  d,
+  { inMemory = false, defaultMinutes = 20, workDir = WORK, boardDir = BOARD, logsDir = LOGS, now = Date.now() } = {}
+) {
   if (!d) {
     return {
       task_id,
@@ -439,11 +443,15 @@ export function formatStatusLine(task_id, d, { inMemory = false, defaultMinutes 
     }
     if (running && result === "yes") statusText += " · result ready, closing";
   }
+  const integrityAlert = !rawRunning && Boolean(d.integrity && d.integrity !== "ok");
+  const quotaAlert = !rawRunning && Boolean(detectQuotaExhausted(d, { workDir, logsDir }));
   const parts = [
     `${task_id}: ${statusText}`,
     Number(d.round) > 1 ? `round ${d.round}` : "",
     d.project ? `project ${d.project}` : "",
     `result: ${result}`,
+    integrityAlert ? "⚠ integrity" : "",
+    quotaAlert ? "⛔ quota" : "",
   ].filter(Boolean);
   return {
     task_id,
@@ -455,9 +463,12 @@ export function formatStatusLine(task_id, d, { inMemory = false, defaultMinutes 
 
 // Compact multi-task summary for gemini_status without task_id:
 // actively running tasks first, then newest started first; capped at maxItems (running tasks are always shown).
-export function formatStatusSummary(entries, { defaultMinutes = 20, boardDir = BOARD, maxItems = STATUS_SUMMARY_LIMIT, now = Date.now() } = {}) {
+export function formatStatusSummary(
+  entries,
+  { defaultMinutes = 20, workDir = WORK, boardDir = BOARD, logsDir = LOGS, maxItems = STATUS_SUMMARY_LIMIT, now = Date.now() } = {}
+) {
   const items = entries.map(({ task_id, state, inMemory = false }) =>
-    formatStatusLine(task_id, state, { inMemory, defaultMinutes, boardDir, now })
+    formatStatusLine(task_id, state, { inMemory, defaultMinutes, workDir, boardDir, logsDir, now })
   );
   items.sort((a, b) => {
     if (a.running !== b.running) return a.running ? -1 : 1;

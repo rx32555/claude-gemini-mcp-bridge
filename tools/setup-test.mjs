@@ -1525,16 +1525,22 @@ try {
     assert.deepEqual(parseGitHubRepo(pkg.repository?.url), { owner: "rx32555", repo: "claude-gemini-mcp-bridge" });
     assert.equal(
       githubTagsApiUrl(pkg.repository?.url),
-      "https://api.github.com/repos/rx32555/claude-gemini-mcp-bridge/tags"
+      "https://api.github.com/repos/rx32555/claude-gemini-mcp-bridge/tags?per_page=100"
+    );
+    assert.equal(
+      githubTagsApiUrl("git@github.com:example-org/example-repo.git"),
+      "https://api.github.com/repos/example-org/example-repo/tags?per_page=100"
     );
 
     const ctx = makeTempRepo("case20-zip-api", { withGit: false });
     let requestCount = 0;
     let lastHeaders = null;
+    let lastUrl = null;
     let mode = "ok";
     const srv = http.createServer((req, res) => {
       requestCount++;
       lastHeaders = req.headers;
+      lastUrl = req.url;
       if (mode === "ok") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
@@ -1566,47 +1572,61 @@ try {
         assert.equal(r1.newer, true);
         assert.equal(r1.source, "github");
         assert.equal(requestCount, 1);
+        assert.equal(lastUrl, "/tags?per_page=100", `expected per_page=100 on BRIDGE_UPDATE_API request, got ${lastUrl}`);
         assert.equal(lastHeaders["user-agent"], "claude-gemini-mcp-bridge", "expected generic User-Agent");
         assert.equal(lastHeaders.authorization, undefined, "must not send Authorization header");
+
+        // BRIDGE_UPDATE_API with existing query params appends per_page=100; explicit per_page is preserved
+        await withEnv({ BRIDGE_UPDATE_API: `${apiUrl}?foo=bar` }, async () => {
+          const rQuery = await checkForUpdate({ root: ctx.repoDir, force: true });
+          assert.equal(rQuery?.latest, "2.5.0");
+          assert.equal(lastUrl, "/tags?foo=bar&per_page=100", `expected per_page=100 appended, got ${lastUrl}`);
+        });
+        await withEnv({ BRIDGE_UPDATE_API: `${apiUrl}?per_page=50` }, async () => {
+          const rCustom = await checkForUpdate({ root: ctx.repoDir, force: true });
+          assert.equal(rCustom?.latest, "2.5.0");
+          assert.equal(lastUrl, "/tags?per_page=50", `expected explicit per_page=50 preserved, got ${lastUrl}`);
+        });
+        assert.equal(requestCount, 3);
 
         // Second call hits cache -> 0 new HTTP requests
         mode = "newer";
         const r2 = await checkForUpdate({ root: ctx.repoDir });
         assert.equal(r2?.latest, "2.5.0");
-        assert.equal(requestCount, 1, "cached call must not hit HTTP server");
+        assert.equal(requestCount, 3, "cached call must not hit HTTP server");
 
-        // force=true bypasses cache -> 2nd HTTP request
+        // force=true bypasses cache -> next HTTP request
         const r3 = await checkForUpdate({ root: ctx.repoDir, force: true });
         assert.equal(r3?.latest, "2.6.0");
-        assert.equal(requestCount, 2, "force=true must hit HTTP server");
+        assert.equal(requestCount, 4, "force=true must hit HTTP server");
 
         // BRIDGE_UPDATE_CHECK=0 -> 0 HTTP requests
         await withEnv({ BRIDGE_UPDATE_CHECK: "0" }, async () => {
           const rOff = await checkForUpdate({ root: ctx.repoDir, force: true });
           assert.equal(rOff, null);
-          assert.equal(requestCount, 2, "BRIDGE_UPDATE_CHECK=0 must not hit HTTP server");
+          assert.equal(requestCount, 4, "BRIDGE_UPDATE_CHECK=0 must not hit HTTP server");
         });
 
         // HTTP 500 -> returns null and caches failure
         mode = "error";
         const rErr = await checkForUpdate({ root: ctx.repoDir, force: true });
         assert.equal(rErr, null, "HTTP 500 must return null");
-        assert.equal(requestCount, 3);
+        assert.equal(requestCount, 5);
         const rErrCached = await checkForUpdate({ root: ctx.repoDir });
         assert.equal(rErrCached, null);
-        assert.equal(requestCount, 3, "cached HTTP error must not re-hit server");
+        assert.equal(requestCount, 5, "cached HTTP error must not re-hit server");
 
         // Malformed JSON -> returns null
         mode = "garbage";
         const rBadJson = await checkForUpdate({ root: ctx.repoDir, force: true });
         assert.equal(rBadJson, null, "malformed JSON must return null");
-        assert.equal(requestCount, 4);
+        assert.equal(requestCount, 6);
       });
     } finally {
       srv.closeAllConnections?.();
       await new Promise((resolve) => srv.close(resolve));
     }
-    return "GitHub API URL parsed, local HTTP tags served, User-Agent verified, cache/force/500/bad-JSON handled";
+    return "GitHub API URL + BRIDGE_UPDATE_API per_page=100 verified, User-Agent/cache/force/500/bad-JSON handled";
   });
 
   // 21. bridge.mjs: Update available line in gemini_status and gemini_delegate_task (and absent when up to date)
