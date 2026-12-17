@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `node tools/board.mjs --prune-logs [--older-than <days>] [--yes]`: dry-run by default (lists files and space to free; `--yes` deletes), pruning old per-run JSON logs (`T-NNNN-gemini-*.json`, `T-NNNN-claude-review-*.json`) of closed (`approved`) non-running tasks in `board/logs/` older than N days (default 30) while always preserving the most recent log per task, `.state.json`, `.live.txt`, open/running tasks, and everything outside `board/logs/`.
+
 ### Security
 - `fingerprint()` in `tools/bridge.mjs` now also hashes the root launchers (`setup.cmd`, `setup.sh`, `update.cmd`, `update.sh`, `gemini-account.cmd`) and `package-lock.json` (whichever exist) before and after each delegated task so any modification raises an integrity alert.
 
 ### Changed
+- `gemini_delegate_task` now summarizes `worktree.warnings` when there are more than 10 warnings, showing the first 10 followed by `Note: … and N more warnings (M total).` (10 or fewer stay unchanged).
+- Live view index (`GET /` in `tools/live-server.mjs`) now shows the `r2`, `r3`, … round badge next to each task ID when the round is greater than 1.
 - `gemini_status` without `task_id` now appends `· ⚠ integrity` when a finished/failed run had a non-`ok` integrity check and `· ⛔ quota` when quota was exhausted (using the same detection as the detailed view, including legacy log fallback), leaving clean and running lines unchanged.
 
 ### Fixed

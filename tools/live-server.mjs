@@ -121,6 +121,8 @@ function renderIndexPage(tasks, nonce) {
     ? tasks
         .map((t) => {
           const st = escapeHtml(t.status);
+          const round = Number(t.round) > 0 ? Math.floor(Number(t.round)) : 1;
+          const roundBadge = round > 1 ? `    <span class="round-badge">r${escapeHtml(round)}</span>` : null;
           const statusClass =
             t.status === "running"
               ? "status-running"
@@ -141,12 +143,15 @@ function renderIndexPage(tasks, nonce) {
             `<a class="task-row" href="/${escapeHtml(t.id)}">`,
             `  <div class="task-top">`,
             `    <span class="task-id">${escapeHtml(t.id)}</span>`,
+            roundBadge,
             `    <span class="badge ${statusClass}">${st}</span>`,
             `    <span class="task-title">${escapeHtml(t.title || t.id)}</span>`,
             `  </div>`,
             `  <div class="task-meta">${escapeHtml(meta)}</div>`,
             `</a>`,
-          ].join("\n");
+          ]
+            .filter((line) => line !== null)
+            .join("\n");
         })
         .join("\n")
     : `<div class="empty">No live task logs yet.</div>`;
@@ -172,6 +177,7 @@ function renderIndexPage(tasks, nonce) {
     .task-row:hover { border-color: ${COLORS.header}; }
     .task-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
     .task-id { color: ${COLORS.header}; font-weight: 600; flex-shrink: 0; }
+    .round-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; color: ${COLORS.header}; border: 1px solid ${COLORS.border}; background: ${COLORS.bg}; flex-shrink: 0; }
     .task-title { color: ${COLORS.tool}; overflow-wrap: anywhere; }
     .task-meta { margin-top: 4px; color: ${COLORS.thought}; font-size: 12px; overflow-wrap: anywhere; }
     .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid ${COLORS.border}; }

@@ -1028,6 +1028,15 @@ function formatWorktreeList(items, limit = MAX_WORKTREE_LIST_ITEMS) {
   return `${items.slice(0, limit).join(", ")}, … and ${items.length - limit} more`;
 }
 
+function formatWorktreeWarnings(warnings, limit = MAX_WORKTREE_LIST_ITEMS) {
+  if (warnings.length <= limit) return warnings.map((w) => `Note: ${w}`);
+  const extra = warnings.length - limit;
+  return [
+    ...warnings.slice(0, limit).map((w) => `Note: ${w}`),
+    `Note: … and ${extra} more ${extra === 1 ? "warning" : "warnings"} (${warnings.length} total).`,
+  ];
+}
+
 // Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
 // project (or an explicit `from` path resolved against the original project folder, with leading `~` expanded) into
 // the worktree so tests and local configs work without git seeing them as changes. Plain string entries also support
@@ -1700,7 +1709,7 @@ function registerGemini(server) {
             `Worktree copies (${worktree.copiedFiles.length}; isolated files copied into the worktree): ${formatWorktreeList(worktree.copiedFiles)}.`
           );
         }
-        for (const w of worktree.warnings) worktreeNotes.push(`Note: ${w}`);
+        worktreeNotes.push(...formatWorktreeWarnings(worktree.warnings));
       }
       const updateNotice = updateNoticeLine();
       return ok(
