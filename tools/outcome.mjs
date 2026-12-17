@@ -406,3 +406,71 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
     .filter(Boolean)
     .join("\n");
 }
+
+export const STATUS_SUMMARY_LIMIT = 15;
+
+// Compact one-line summary entry for gemini_status without task_id.
+export function formatStatusLine(task_id, d, { inMemory = false, defaultMinutes = 20, boardDir = BOARD, now = Date.now() } = {}) {
+  if (!d) {
+    return {
+      task_id,
+      running: false,
+      startedMs: -Infinity,
+      line: `${task_id}: no run recorded · result: ${resultState(task_id, null, boardDir)}`,
+    };
+  }
+  const result = resultState(task_id, d.started, boardDir);
+  const parsedStart = Date.parse(d.started);
+  const startedMs = Number.isFinite(parsedStart) ? parsedStart : -Infinity;
+  const rawRunning = d.status === "running";
+  let running = false;
+  let statusText = d.status === "timed_out" ? "timed out" : d.status || "unknown";
+  if (rawRunning) {
+    const minutes = Number.isFinite(parsedStart) ? (now - parsedStart) / 60000 : NaN;
+    const elapsed = Number.isFinite(minutes) ? `${Math.max(0, minutes).toFixed(1)} min` : "";
+    if (inMemory) {
+      running = true;
+      statusText = elapsed ? `running (${elapsed})` : "running";
+    } else if (Number.isFinite(minutes) && minutes < (d.minutes ?? defaultMinutes) + 2) {
+      running = true;
+      statusText = `running (${elapsed}, another bridge instance)`;
+    } else {
+      statusText = "unknown (the bridge restarted during the run)";
+    }
+    if (running && result === "yes") statusText += " · result ready, closing";
+  }
+  const parts = [
+    `${task_id}: ${statusText}`,
+    Number(d.round) > 1 ? `round ${d.round}` : "",
+    d.project ? `project ${d.project}` : "",
+    `result: ${result}`,
+  ].filter(Boolean);
+  return {
+    task_id,
+    running,
+    startedMs,
+    line: parts.join(" · "),
+  };
+}
+
+// Compact multi-task summary for gemini_status without task_id:
+// actively running tasks first, then newest started first; capped at maxItems (running tasks are always shown).
+export function formatStatusSummary(entries, { defaultMinutes = 20, boardDir = BOARD, maxItems = STATUS_SUMMARY_LIMIT, now = Date.now() } = {}) {
+  const items = entries.map(({ task_id, state, inMemory = false }) =>
+    formatStatusLine(task_id, state, { inMemory, defaultMinutes, boardDir, now })
+  );
+  items.sort((a, b) => {
+    if (a.running !== b.running) return a.running ? -1 : 1;
+    if (a.startedMs !== b.startedMs) return b.startedMs - a.startedMs;
+    return b.task_id.localeCompare(a.task_id);
+  });
+  const runningCount = items.filter((it) => it.running).length;
+  const limit = Math.max(maxItems, runningCount);
+  const shown = items.slice(0, limit);
+  const omitted = items.length - shown.length;
+  const lines = shown.map((it) => it.line);
+  if (omitted > 0) {
+    lines.push(`… and ${omitted} older ${omitted === 1 ? "run" : "runs"} (pass task_id for details)`);
+  }
+  return lines.join("\n");
+}

@@ -63,7 +63,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | Server | Used by | Tool | What it does |
 |---|---|---|---|
 | `gemini` | Claude | `gemini_delegate_task` | Runs a task with `agy -p` in the background |
-| | | `gemini_status` | Running/finished, last steps, files changed, integrity check |
+| | | `gemini_status` | Without `task_id`: one-line summary of the 15 most recent runs (running first). With `task_id`: full status (last steps, files changed, integrity check) |
 | | | `gemini_wait` | Waits inside the server (up to 50 s per call) for a task to finish; for clients without a terminal |
 | | | `gemini_ask` | Quick read-only question to Gemini (`agy` in `plan` mode) |
 | `claude` | Antigravity | `claude_ask` | Read-only question to `claude -p` |

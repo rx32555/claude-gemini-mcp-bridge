@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `gemini_status` without `task_id` now returns a compact one-line summary per task (running tasks first with elapsed minutes, then newest by start time, capped at 15 most recent with `… and N older runs (pass task_id for details)`, plus the bridge version and update notice) instead of concatenating full run details and `agy` replies; passing `task_id` keeps the full detailed report unchanged.
+
 ## [1.4.0] - 2026-12-18
 
 ### Added

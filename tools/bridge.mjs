@@ -27,6 +27,7 @@ import {
   formatOutcome,
   formatStaleRunning,
   formatStatus,
+  formatStatusSummary,
   formatStillRunning,
   header,
   liveFile,
@@ -1722,23 +1723,37 @@ function registerGemini(server) {
     "gemini_status",
     {
       title: "Status of Gemini's runs",
-      description: "Shows whether Gemini is still working on a task (or all of them), how it ended, and whether it left its result on the board.",
-      inputSchema: { task_id: z.string().optional().describe("Omit to see all") },
+      description:
+        "Shows the status of Gemini runs and whether results are on the board. " +
+        "With task_id: full details (progress, model, usage, files changed, agy reply). " +
+        "Without task_id: a compact one-line summary per task (running tasks first, up to 15 most recent).",
+      inputSchema: {
+        task_id: z.string().optional().describe("Task id (e.g. T-0001) for full details; omit for a one-line summary of recent runs"),
+      },
     },
     async ({ task_id }) => {
-      const ids = task_id
-        ? [task_id]
-        : fs.existsSync(LOGS)
-          ? fs.readdirSync(LOGS).filter((f) => f.endsWith(".state.json")).map((f) => f.replace(".state.json", ""))
-          : [];
       const updateNotice = updateNoticeLine();
+      if (task_id) {
+        const d = readState(task_id, LOGS) ?? jobs.get(task_id);
+        const inMemory = Boolean(d && jobs.get(task_id)?.started === d.started);
+        const detail = formatStatus(task_id, d, { inMemory, defaultMinutes: AGY_MINUTES, workDir: WORK, boardDir: BOARD, logsDir: LOGS });
+        return ok(detail + (updateNotice ? `\n\n${updateNotice}` : ""));
+      }
+      const idSet = new Set(
+        fs.existsSync(LOGS)
+          ? fs.readdirSync(LOGS).filter((f) => f.endsWith(".state.json")).map((f) => f.replace(".state.json", ""))
+          : []
+      );
+      for (const id of jobs.keys()) idSet.add(id);
+      const ids = [...idSet];
       if (!ids.length) return ok(`No runs recorded (bridge ${BRIDGE_VERSION}).${updateNotice ? `\n${updateNotice}` : ""}`);
-      const blocks = ids.map((id) => {
-        const d = readState(id, LOGS) ?? jobs.get(id);
-        const inMemory = Boolean(d && jobs.get(id)?.started === d.started);
-        return formatStatus(id, d, { inMemory, defaultMinutes: AGY_MINUTES, workDir: WORK, boardDir: BOARD, logsDir: LOGS });
+      const entries = ids.map((id) => {
+        const state = readState(id, LOGS) ?? jobs.get(id);
+        const inMemory = Boolean(state && jobs.get(id)?.started === state.started);
+        return { task_id: id, state, inMemory };
       });
-      return ok(blocks.join("\n\n") + (updateNotice ? `\n\n${updateNotice}` : ""));
+      const summary = formatStatusSummary(entries, { defaultMinutes: AGY_MINUTES, boardDir: BOARD });
+      return ok(`${summary}\n\nbridge ${BRIDGE_VERSION}${updateNotice ? `\n${updateNotice}` : ""}`);
     }
   );
 

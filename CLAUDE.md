@@ -25,7 +25,7 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
      - **Without a terminal** (e.g. Claude Desktop chat): call `gemini_wait` (`task_id`, optional `seconds`, max 50). It
        waits inside the server and returns either the final report or a "still running" progress update; call it again
        until Gemini finishes.
-   If you really must look mid-run, one `gemini_status` (it includes the last 5 steps and the live view URL), no more
+   If you really must look mid-run, one `gemini_status` with `task_id` (it includes the last 5 steps and the live view URL; without `task_id` it returns a compact one-line summary of recent runs), no more
    than once every 40 s.
 4. Review: read the result, look at the diff (for `isolation: worktree`, run `node tools/worktree.mjs T-NNNN diff`, which
    includes new untracked files) and **re-run the key checks yourself**. What Gemini's result says is its
