@@ -111,6 +111,8 @@ function gitCommit(dir, message) {
 }
 
 const PKG_VERSION = readJson(path.join(ROOT, "package.json")).version;
+// The version a simulated update brings: the current one with the minor number bumped (stays valid after each release).
+const NEXT_VERSION = PKG_VERSION.replace(/^(\d+)\.(\d+)\.\d+.*$/, (_, maj, min) => `${maj}.${Number(min) + 1}.0`);
 
 const tmpBase = fs.realpathSync.native(fs.mkdtempSync(path.join(TMP_ROOT, "bridge-setup-test-")));
 assertUnderTmp("tmpBase", tmpBase, TMP_ROOT);
@@ -823,9 +825,9 @@ try {
     const ctx = makeTempUpdatePair("case8-advance");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     const newHead = bumpSeedRelease(ctx.seedDir, {
-      newVersion: "1.2.0",
+      newVersion: NEXT_VERSION,
       changelogEntry: [
-        "## [1.2.0] - 2026-12-20",
+        `## [${NEXT_VERSION}] - 2026-12-20`,
         "",
         "### Added",
         "- Sample shiny feature for update test.",
@@ -835,7 +837,7 @@ try {
     // First decline interactively: HEAD and package.json must stay at old version.
     const cancel = runUpdate(ctx, { extraArgs: ["--interactive", "--timeout=0"], input: "n\n" });
     assert.equal(cancel.status, 0, `cancelled update exited ${cancel.status}:\n${cancel.stdout}\n${cancel.stderr}`);
-    assert.ok(cancel.stdout.includes(`${PKG_VERSION} → 1.2.0`), `missing version transition:\n${cancel.stdout}`);
+    assert.ok(cancel.stdout.includes(`${PKG_VERSION} → ${NEXT_VERSION}`), `missing version transition:\n${cancel.stdout}`);
     assert.ok(cancel.stdout.includes("Sample shiny feature for update test."), `missing new changelog entry:\n${cancel.stdout}`);
     assert.ok(!cancel.stdout.includes(`## [${PKG_VERSION}]`), `should not show already-installed version section:\n${cancel.stdout}`);
     assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), beforeHead, "declined update must not advance HEAD");
@@ -843,13 +845,13 @@ try {
     // Now accept with --yes (without --no-test so selftest.mjs actually runs).
     const r = runUpdate(ctx, { extraArgs: ["--yes"] });
     assert.equal(r.status, 0, `setup.mjs --update exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
-    assert.ok(r.stdout.includes(`${PKG_VERSION} → 1.2.0`), `missing version transition:\n${r.stdout}`);
+    assert.ok(r.stdout.includes(`${PKG_VERSION} → ${NEXT_VERSION}`), `missing version transition:\n${r.stdout}`);
     assert.ok(r.stdout.includes("Sample shiny feature for update test."), `missing new changelog entry:\n${r.stdout}`);
     assert.match(r.stdout, /All checks passed/i, `expected selftest.mjs to run and pass:\n${r.stdout}`);
     assert.match(r.stdout, /Quit Claude Desktop completely/i, `expected Claude Desktop restart reminder:\n${r.stdout}`);
     assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), newHead, "HEAD should match remote");
-    assert.equal(readJson(path.join(ctx.repoDir, "package.json")).version, "1.2.0", "package.json should be updated to 1.2.0");
-    return `${PKG_VERSION} → 1.2.0, changelog shown, selftest passed`;
+    assert.equal(readJson(path.join(ctx.repoDir, "package.json")).version, NEXT_VERSION, `package.json should be updated to ${NEXT_VERSION}`);
+    return `${PKG_VERSION} → ${NEXT_VERSION}, changelog shown, selftest passed`;
   });
 
   // 9. --update preserves config/mcp-servers.json and config/projects.json and warns on external BRIDGE_WORK_DIR
@@ -899,8 +901,8 @@ try {
     );
 
     bumpSeedRelease(ctx.seedDir, {
-      newVersion: "1.2.0",
-      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Updated protocol and task template.",
+      newVersion: NEXT_VERSION,
+      changelogEntry: `## [${NEXT_VERSION}] - 2026-12-20\n\n### Changed\n- Updated protocol and task template.`,
       extraEdits: (dir) => {
         fs.appendFileSync(path.join(dir, "work", "PROTOCOL.md"), "\n<!-- updated -->\n", "utf8");
         fs.appendFileSync(path.join(dir, "work", "board", "templates", "task.md"), "\n<!-- updated -->\n", "utf8");
@@ -924,8 +926,8 @@ try {
     const ctx = makeTempUpdatePair("case10-dirty");
     const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
     bumpSeedRelease(ctx.seedDir, {
-      newVersion: "1.2.0",
-      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Added\n- Remote change.",
+      newVersion: NEXT_VERSION,
+      changelogEntry: `## [${NEXT_VERSION}] - 2026-12-20\n\n### Added\n- Remote change.`,
     });
 
     const readmePath = path.join(ctx.repoDir, "README.md");
@@ -944,8 +946,8 @@ try {
   await runCheck("[11/18] --update rejects diverged branches without touching anything", async () => {
     const ctx = makeTempUpdatePair("case11-diverged");
     bumpSeedRelease(ctx.seedDir, {
-      newVersion: "1.2.0",
-      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Added\n- Remote commit.",
+      newVersion: NEXT_VERSION,
+      changelogEntry: `## [${NEXT_VERSION}] - 2026-12-20\n\n### Added\n- Remote commit.`,
     });
 
     fs.appendFileSync(path.join(ctx.repoDir, "README.md"), "\n<!-- local commit -->\n", "utf8");
@@ -980,14 +982,14 @@ try {
   await runCheck("[13/18] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
     const ctx = makeTempUpdatePair("case13-lockfile", { withLock: true });
     const newHead = bumpSeedRelease(ctx.seedDir, {
-      newVersion: "1.2.0",
-      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Bumped dependency lockfile.",
+      newVersion: NEXT_VERSION,
+      changelogEntry: `## [${NEXT_VERSION}] - 2026-12-20\n\n### Changed\n- Bumped dependency lockfile.`,
       extraEdits: (dir) => {
         writeJson(path.join(dir, "package-lock.json"), {
           name: "claude-gemini-mcp-bridge",
-          version: "1.2.0",
+          version: NEXT_VERSION,
           lockfileVersion: 3,
-          packages: { "": { version: "1.2.0" } },
+          packages: { "": { version: NEXT_VERSION } },
         });
       },
     });
@@ -1310,14 +1312,14 @@ try {
     const setupLockUpdate = (caseName) => {
       const ctx = makeTempUpdatePair(caseName, { withLock: true });
       bumpSeedRelease(ctx.seedDir, {
-        newVersion: "1.2.0",
-        changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Updated package-lock.json.",
+        newVersion: NEXT_VERSION,
+        changelogEntry: `## [${NEXT_VERSION}] - 2026-12-20\n\n### Changed\n- Updated package-lock.json.`,
         extraEdits: (dir) => {
           writeJson(path.join(dir, "package-lock.json"), {
             name: "claude-gemini-mcp-bridge",
-            version: "1.2.0",
+            version: NEXT_VERSION,
             lockfileVersion: 3,
-            packages: { "": { version: "1.2.0" } },
+            packages: { "": { version: NEXT_VERSION } },
           });
         },
       });

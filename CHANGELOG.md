@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
 ### Added
 - `worktree_links` entries in `config/projects.json` now accept `{ "path": "...", "from": "..." }` objects in addition to relative path strings: `path` is a relative destination inside the worktree (without `..`) and `from` is resolved relative to the original project folder or as an absolute path (allowing external/sibling runtimes). `tools/worktree.mjs` recognizes and unlinks external links safely without touching their targets.
 - `node tools/worktree.mjs list`: read-only table of worktrees in `BRIDGE_WORKTREES_DIR` and `bridge/T-NNNN` branches across projects, showing folder existence, base commit, uncommitted changes, board status, and age, flagging stale worktrees (`closed` or untracked tasks) and suggesting `discard --yes`.
@@ -69,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/releases/tag/v1.0.0
