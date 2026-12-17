@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # macOS / Linux launcher for the setup wizard:  bash setup.sh   (options are passed on to setup.mjs)
-# If Node.js 20+ is missing it offers to install it with Homebrew (macOS) or tells you how; then it runs setup.mjs, which
+# If Node.js 22+ is missing it offers to install it with Homebrew (macOS) or tells you how; then it runs setup.mjs, which
 # installs or checks everything else (git, the Antigravity CLI, npm packages).
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 
 node_ok() {
-  command -v node >/dev/null 2>&1 && node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)"
+  command -v node >/dev/null 2>&1 && node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"
 }
 
 if ! node_ok; then
-  echo "Node.js 20 or newer is required and was not found."
+  echo "Node.js 22 or newer is required and was not found."
   if [ "$(uname)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
     # 10 s without an answer = yes (the default), so it can also run unattended.
     answer=""
@@ -20,7 +20,7 @@ if ! node_ok; then
     fi
   fi
   if ! node_ok; then
-    echo "Install Node.js 20 or newer (https://nodejs.org, or your package manager / nvm) and run: bash setup.sh"
+    echo "Install Node.js 22 or newer (https://nodejs.org, or your package manager / nvm) and run: bash setup.sh"
     exit 1
   fi
 fi

@@ -215,7 +215,7 @@ The setup installs the rest when it is missing, **asking first** and always with
 
 | Dependency | Why | How the setup installs it |
 |---|---|---|
-| Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`, or, without winget (e.g. Windows Sandbox), the LTS MSI straight from nodejs.org, SHA-256 verified (`tools/install-windows.ps1`); `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
+| Node.js 22+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`, or, without winget (e.g. Windows Sandbox), the LTS MSI straight from nodejs.org, SHA-256 verified (`tools/install-windows.ps1`); `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
 | npm packages | MCP SDK, filesystem server, zod (versions pinned in `package-lock.json`) | `npm ci` |
 | git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`, or, without winget, the latest Git for Windows release from GitHub, SHA-256 verified; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager. If the folder is not a git repository (e.g. downloaded as a ZIP), it offers `git init` |
 | Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 and 1.5.31 |

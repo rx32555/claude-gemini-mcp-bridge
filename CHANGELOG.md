@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
 
 ### Changed
-- CI uses `actions/checkout@v5` and `actions/setup-node@v5` (Node 20 action runtime deprecated) and also tests Node 24.
+- **Minimum Node.js is now 22** (was 20): the pinned `@modelcontextprotocol/server-filesystem` (the `board` server)
+  no longer runs on Node 20, which also reached end of life in April 2026. `package.json`, the setup launchers and
+  wizard, and the docs say so; CI tests Node 22 and 24.
+- CI uses `actions/checkout@v5` and `actions/setup-node@v5` (the v4 actions run on the deprecated Node 20 runtime).
 
 ### Fixed
 - `tools/worktree.mjs merge` failed with "Committer identity unknown" on machines (and CI runners) without a git identity: `git merge --squash` now gets the same fallback identity as the worktree commit.

@@ -142,7 +142,7 @@ Things learned while building and using the bridge. Versions matter: these were 
   without a trailing slash (`node_modules`, `.venv`) so `worktree_links` works across platforms.
 - **Unlinking before `git worktree remove`**: before removing a worktree (`merge` or `discard --yes`), `tools/worktree.mjs`
   explicitly removes every symlink/junction from `worktree_links` (and any git-ignored symlink pointing into the original
-  project) via `fs.lstatSync` + `fs.unlinkSync`. On Windows (Node 20+) and POSIX, `fs.unlinkSync` deletes only the
+  project) via `fs.lstatSync` + `fs.unlinkSync`. On Windows (Node 22+) and POSIX, `fs.unlinkSync` deletes only the
   junction/symlink itself without recursing into the target, guaranteeing the original folder's contents stay intact.
 - **Read-only `diff` with untracked files**: `tools/worktree.mjs T-NNNN diff` runs `git read-tree HEAD` and `git add -A`
   against a temporary `GIT_INDEX_FILE` in `os.tmpdir()` and then `git diff --cached` against the base commit. That shows

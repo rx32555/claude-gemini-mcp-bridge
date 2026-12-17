@@ -404,8 +404,8 @@ async function runUpdate(bridgeVersion) {
   // 1. Prerequisites
   title("Prerequisites");
   const nodeMajor = Number(process.versions.node.split(".")[0]);
-  if (nodeMajor < 20) {
-    bad(`Node ${process.versions.node} is too old: version 20 or newer is required (https://nodejs.org).`);
+  if (nodeMajor < 22) {
+    bad(`Node ${process.versions.node} is too old: version 22 or newer is required (https://nodejs.org).`);
     exitWith(1);
   }
   if (!version("git")) {
@@ -593,8 +593,8 @@ if (!interactive) console.log("(non-interactive: using defaults)");
 // ------------------------------------------------------------------ 1. Node and git
 title("Node.js and git");
 const major = Number(process.versions.node.split(".")[0]);
-if (major < 20) {
-  bad(`Node ${process.versions.node} is too old: version 20 or newer is required (https://nodejs.org).`);
+if (major < 22) {
+  bad(`Node ${process.versions.node} is too old: version 22 or newer is required (https://nodejs.org).`);
   process.exit(1);
 }
 good(`Node ${process.versions.node} (${process.execPath})`);

@@ -6,7 +6,7 @@ Thanks for considering a contribution! This project is intentionally small, self
 
 Requirements:
 
-- **Node.js 20+** (tested on Node 20, 22 and 24 in CI)
+- **Node.js 22+** (tested on Node 22 and 24 in CI)
 - **git**
 
 Clone the repository and install dependencies with the lockfile:
@@ -40,7 +40,7 @@ See [`docs/NOTES.md`](docs/NOTES.md#tests-without-quota) for details on what `to
 - **No shell when spawning processes**: always launch child processes with `spawn` / `spawnSync` and an explicit argument array (no `shell: true`, no command string interpolation).
 - **Tests never invoke real `agy` or `claude`**: tests must reset `BRIDGE_DEPTH=0` (so they pass even when run inside a bridge-launched agent), point `AGY_PATH` and `CLAUDE_PATH` to `tools/fake-agy.mjs` or a nonexistent path, and avoid network calls.
 - **Only documented `agy` flags**: keep the bridge strictly on the unmodified `agy` binary in headless mode (`agy -p`) using documented flags. Do not add new `agy` flags or modes (such as `--agent`, `acp`, or `--input-format`) and never read, copy, or reuse `agy`'s OAuth tokens — automated enforcement can suspend accounts. See [Using `agy` correctly (Google's terms)](README.md#using-agy-correctly-googles-terms) in the README for the full rationale.
-- **Cross-platform (Windows, macOS, Linux)**: use `node:path` for paths, avoid platform-specific shell tools, handle CRLF/LF cleanly, and keep the GitHub Actions matrix (Ubuntu, macOS, Windows on Node 20, 22 and 24) green.
+- **Cross-platform (Windows, macOS, Linux)**: use `node:path` for paths, avoid platform-specific shell tools, handle CRLF/LF cleanly, and keep the GitHub Actions matrix (Ubuntu, macOS, Windows on Node 22 and 24) green.
 
 ## Proposing changes
 
