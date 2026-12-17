@@ -241,7 +241,13 @@ function run(exe, args, { minutes, label, cwd, live, envExtra }) {
     for (const [k, v] of Object.entries(envExtra ?? {})) setVar(env, k, v);
     setVar(env, "BRIDGE_DEPTH", String(DEPTH + 1));
     try {
-      child = spawn(exe, args, { cwd: dir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const isNodeScript = /\.m?js$/i.test(exe);
+      child = spawn(isNodeScript ? process.execPath : exe, isNodeScript ? [exe, ...args] : args, {
+        cwd: dir,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
     } catch (e) {
       resolve({ code: -1, stdout: "", stderr: String(e), timedOut, log: null, pid: null });
       return;
@@ -503,6 +509,17 @@ function git(dir, args) {
   return r.status === 0 ? r.stdout : null;
 }
 
+function realPath(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const abs = path.resolve(p);
+    const parent = path.dirname(abs);
+    if (parent === abs) return abs;
+    return path.join(realPath(parent), path.basename(abs));
+  }
+}
+
 function gitSnapshot(dir) {
   const top = git(dir, ["rev-parse", "--show-toplevel"]);
   if (top === null) return null;
@@ -512,6 +529,8 @@ function gitSnapshot(dir) {
   const inWork = dir === WORK;
   const out = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", ...(inWork ? ["--ignored=traditional"] : []), "--", "."]);
   if (out === null) return null;
+  const realDir = realPath(dir);
+  const realTop = realPath(top.trim());
   const snap = new Map();
   const parts = out.split("\0");
   for (let i = 0; i < parts.length; i++) {
@@ -519,13 +538,13 @@ function gitSnapshot(dir) {
     if (e.length < 4) continue;
     const xy = e.slice(0, 2);
     if (xy[0] === "R" || xy[0] === "C") i++; // with -z, a rename carries its origin in the next field
-    const abs = path.resolve(top.trim(), e.slice(3));
+    const abs = path.resolve(realTop, e.slice(3));
     let h = "deleted";
     try {
       const st = fs.statSync(abs);
       h = st.isFile() ? createHash("sha256").update(fs.readFileSync(abs)).digest("hex") : "folder";
     } catch {}
-    const rel = path.relative(dir, abs).split(path.sep).join("/");
+    const rel = path.relative(realDir, abs).split(path.sep).join("/");
     if (inWork && rel.startsWith("board/logs/")) continue;
     snap.set(rel, `${xy}:${h}`);
   }
@@ -566,6 +585,7 @@ function matches(p, patterns) {
 // with "/"). git does not know who changed a file; this attributes changes to Gemini.
 function geminiWrites(stdout, dir) {
   const p = parseOutput(stdout);
+  const realDir = realPath(dir);
   const files = new Set();
   const commands = [];
   for (const e of Array.isArray(p) ? p : []) {
@@ -574,7 +594,7 @@ function geminiWrites(stdout, dir) {
     const q = su.tool_info?.parameters ?? {};
     const target = q.Path ?? q.TargetFile ?? q.AbsolutePath;
     if (target && /write|edit|replace|create|delete|move|rename/i.test(su.tool_name))
-      files.add(path.relative(dir, path.resolve(dir, String(target))).split(path.sep).join("/"));
+      files.add(path.relative(realDir, realPath(path.resolve(dir, String(target)))).split(path.sep).join("/"));
     if (q.CommandLine) commands.push(String(q.CommandLine).replace(/\\/g, "/").toLowerCase());
   }
   return { files: [...files].sort(), commands };

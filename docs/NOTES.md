@@ -82,3 +82,20 @@ Things learned while building and using the bridge. Versions matter: these were 
 - git does not know who changed a file. The bridge attributes edits to Gemini from agy's own steps (its file-writing
   tools and the commands it ran). A `do_not_touch` path changed with no trace of Gemini is reported separately (it is
   usually the planner's parallel work).
+
+## Tests without quota
+
+- `npm test` runs `tools/selftest.mjs` followed by `tools/cycle-test.mjs` (`npm run test:cycle` runs only the latter) in
+  temporary folders under `os.tmpdir()`, with no account, quota, or network access. Both reset `BRIDGE_DEPTH=0` so they
+  also pass when run by an agent launched by the bridge, and override `AGY_PATH` / `CLAUDE_PATH` so the real CLIs are
+  never invoked.
+- When `AGY_PATH` or `CLAUDE_PATH` ends in `.mjs` or `.js`, `tools/bridge.mjs` spawns it with `process.execPath` instead
+  of directly, so the test double runs without a shell on Windows, macOS, and Linux.
+- **What `tools/fake-agy.mjs` imitates:** headless `agy -p` flags (`--output-format text|json|stream-json`,
+  `--print-timeout`, `--mode`, `--model`, `--dangerously-skip-permissions`, `--sandbox`), `stream-json` events (`init`,
+  `step_update` for `write_file` and `run_command`, `result` with `usage`), fixed model-list validation with `agy`'s
+  error shape (`status: "ERROR"`, exit code `1`), fixed `models` / `usage` / `login --status` subcommands, scenario-driven
+  file writes, delays, errors, and invocation logging (`FAKE_AGY_LOG`).
+- **What it does not imitate:** real LLM reasoning, real `agy` runtime/OS quirks (`--mode plan` outside-folder denial,
+  `--disable-slash-commands`, Windows permission prompts, `--sandbox`), actual shell command execution (commands are only
+  reported as `run_command` events), OAuth login/tokens, or live network/quota behavior.

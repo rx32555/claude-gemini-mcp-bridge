@@ -27,7 +27,7 @@ function fromConfig(name) {
   }
 }
 
-const setting = (name) => process.env[name] || fromConfig(name);
+const setting = (name) => (process.env[name] !== undefined ? process.env[name] : fromConfig(name));
 
 export const WORK = path.resolve(setting("BRIDGE_WORK_DIR") || path.join(ROOT, "work"));
 export const BOARD = path.join(WORK, "board");

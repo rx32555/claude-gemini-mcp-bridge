@@ -1,0 +1,784 @@
+#!/usr/bin/env node
+// Full-cycle integration test of the bridge using tools/fake-agy.mjs (no real agy/claude, no quota, no network).
+// Runs entirely in a temporary folder under os.tmpdir() and cleans up afterward.
+//
+//   node tools/cycle-test.mjs    (also: npm run test:cycle, or npm test)
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const FAKE_AGY = path.resolve(ROOT, "tools", "fake-agy.mjs");
+const WAIT_SCRIPT = path.resolve(ROOT, "tools", "wait.mjs");
+const BOARD_SCRIPT = path.resolve(ROOT, "tools", "board.mjs");
+
+// Safety guard: abort before starting if the fake agy stub is missing.
+if (!fs.existsSync(FAKE_AGY)) {
+  console.error(`Aborting: fake agy script not found at ${FAKE_AGY}`);
+  process.exit(1);
+}
+
+const { connect } = await import(pathToFileURL(path.join(ROOT, "tools", "mcp-client.mjs")).href);
+
+let failures = 0;
+const good = (t) => console.log(`    \x1b[32m✓\x1b[0m ${t}`);
+const bad = (t) => {
+  failures++;
+  console.log(`    \x1b[31m✗\x1b[0m ${t}`);
+};
+
+function runGit(dir, args) {
+  const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${dir}: ${r.stderr || r.stdout}`);
+  return r.stdout;
+}
+
+function initGitRepo(dir) {
+  runGit(dir, ["init"]);
+  runGit(dir, ["add", "-A"]);
+  runGit(dir, ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"]);
+}
+
+function makeTask({ id, title, project = "", effort = "", doNotTouch = "", deliverables = [] }) {
+  return [
+    "---",
+    `id: ${id}`,
+    `title: ${title}`,
+    "created: 2026-01-01T00:00:00",
+    "planner: claude",
+    "executor: gemini",
+    "reviewer: claude",
+    "depends_on: []",
+    `project: ${project}`,
+    `do_not_touch: ${doNotTouch}`,
+    `effort: ${effort}`,
+    "---",
+    "",
+    "## Goal",
+    `Test task ${id}.`,
+    "",
+    "## Deliverables",
+    ...deliverables.map((d) => `- \`${d}\`: test deliverable`),
+    "",
+    "## Acceptance criteria",
+    "- [ ] Deliverable created.",
+    "",
+    "## Checks to run",
+    "None",
+    "",
+    "## Limits",
+    "- Test limits.",
+    "",
+  ].join("\n");
+}
+
+function makeResult({ id, round = 1, status = "done", body = "Completed." }) {
+  return [
+    "---",
+    `id: ${id}`,
+    "executor: gemini",
+    `round: ${round}`,
+    `status: ${status}`,
+    "finished: 2026-01-01T00:01:00",
+    "---",
+    "",
+    "## Summary",
+    body,
+    "",
+  ].join("\n");
+}
+
+function makeReview({ id, round = 1, verdict = "approved", notes = "None" }) {
+  return [
+    "---",
+    `id: ${id}`,
+    "reviewer: claude",
+    `round: ${round}`,
+    `verdict: ${verdict}`,
+    "reviewed: 2026-01-01T00:02:00",
+    "---",
+    "",
+    "## Checks",
+    `- [${verdict === "approved" ? "x" : " "}] Checked.`,
+    "",
+    "## Changes requested",
+    notes,
+    "",
+  ].join("\n");
+}
+
+function flagValue(args, flag) {
+  const i = args.indexOf(flag);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Keep the raw (possibly unresolved) mkdtemp path for the unresolved-path alias test (macOS /var, Windows 8.3).
+const rawTmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cycle-"));
+const tmpBase = fs.realpathSync.native(rawTmpBase);
+const rawTmpWork = path.join(rawTmpBase, "work");
+const tmpWork = path.join(tmpBase, "work");
+const tmpBoard = path.join(tmpWork, "board");
+const tmpLogs = path.join(tmpBoard, "logs");
+const tmpProjectsRoot = path.join(tmpBase, "projects-root");
+const tmpProjectDir = path.join(tmpProjectsRoot, "demo-app");
+const tmpProjectsConfig = path.join(tmpBase, "projects.json");
+const scenarioFile = path.join(tmpBase, "scenario.json");
+const logFile = path.join(tmpBase, "fake-agy.ndjson");
+const nonexistentClaude = path.join(tmpBase, "__nonexistent-claude__");
+
+const baseEnv = {
+  BRIDGE_WORK_DIR: tmpWork,
+  BRIDGE_PROJECTS_ROOT: tmpProjectsRoot,
+  BRIDGE_PROJECTS_CONFIG: tmpProjectsConfig,
+  BRIDGE_PROTECT: "",
+  AGY_PATH: FAKE_AGY,
+  CLAUDE_PATH: nonexistentClaude,
+  AGY_MODEL: "gemini-4-neon-xhigh",
+  AGY_MODE: "accept-edits",
+  AGY_MINUTES: "5",
+  AGY_SKIP_PERMISSIONS: "1",
+  AGY_SANDBOX: "0",
+  BRIDGE_DEPTH: "0",
+  BRIDGE_MAX_DEPTH: "1",
+  FAKE_AGY_SCENARIO: scenarioFile,
+  FAKE_AGY_LOG: logFile,
+};
+
+// Safety guard: refuse to proceed if AGY_PATH is anything other than fake-agy.mjs.
+function assertSafeEnv(env) {
+  if (path.resolve(env.AGY_PATH || "") !== FAKE_AGY) {
+    throw new Error(`Safety abort: AGY_PATH must be ${FAKE_AGY}, got "${env.AGY_PATH}"`);
+  }
+  if (fs.existsSync(env.CLAUDE_PATH || "")) {
+    throw new Error(`Safety abort: CLAUDE_PATH must point to a nonexistent path, got "${env.CLAUDE_PATH}"`);
+  }
+}
+
+assertSafeEnv(baseEnv);
+
+function writeScenario(obj) {
+  fs.writeFileSync(scenarioFile, JSON.stringify(obj, null, 2), "utf8");
+}
+
+function readFakeLog() {
+  if (!fs.existsSync(logFile)) return [];
+  return fs
+    .readFileSync(logFile, "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+function readState(taskId) {
+  const file = path.join(tmpLogs, `${taskId}.state.json`);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function waitForTask(client, taskId, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = readState(taskId);
+    if (state && state.status !== "running") {
+      const statusRes = await client.callTool({ name: "gemini_status", arguments: { task_id: taskId } });
+      return { state, statusText: statusRes.content[0]?.text ?? "" };
+    }
+    await sleep(100);
+  }
+  throw new Error(`Timed out waiting for ${taskId} to finish`);
+}
+
+function runScript(script, args, extraEnv = {}) {
+  return spawnSync(process.execPath, [script, ...args], {
+    cwd: tmpWork,
+    env: { ...process.env, ...baseEnv, ...extraEnv },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
+
+async function openGemini(overrides = {}, connectOpts = {}) {
+  const env = { ...baseEnv, ...overrides };
+  assertSafeEnv(env);
+  return connect("gemini", { quiet: true, local: true, useConfigEnv: false, ...connectOpts, extraEnv: env });
+}
+
+function unresolvedWorkAlias(rawDir, realDir, linkPath) {
+  const samePath = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const resolvesToReal = (candidate) => {
+    try {
+      return !samePath(candidate, realDir) && samePath(fs.realpathSync.native(candidate), realDir);
+    } catch {
+      return false;
+    }
+  };
+
+  if (process.platform === "win32") {
+    const r = spawnSync("cmd", ["/d", "/c", `for %I in ("${realDir}") do @echo %~sI`], {
+      encoding: "utf8",
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+    const shortPath = (r.stdout ?? "").trim();
+    if (r.status === 0 && shortPath && resolvesToReal(shortPath)) {
+      return { path: shortPath, kind: "Windows 8.3 short path", cleanup: null };
+    }
+  }
+
+  if (process.platform === "darwin") {
+    if (resolvesToReal(rawDir)) return { path: rawDir, kind: "macOS /var symlink", cleanup: null };
+    if (realDir.startsWith("/private/var/")) {
+      const varPath = realDir.slice("/private".length);
+      if (resolvesToReal(varPath)) return { path: varPath, kind: "macOS /var symlink", cleanup: null };
+    }
+  }
+
+  // Fallback for Linux (or Windows with 8.3 disabled): create a temporary symlink/junction.
+  try {
+    fs.symlinkSync(realDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    if (resolvesToReal(linkPath)) {
+      return {
+        path: linkPath,
+        kind: process.platform === "win32" ? "Windows junction" : "symlink",
+        cleanup: () => {
+          try {
+            fs.unlinkSync(linkPath);
+          } catch {}
+        },
+      };
+    }
+  } catch {}
+  return null;
+}
+
+async function runCheck(label, fn) {
+  try {
+    const detail = await fn();
+    good(detail ? `${label} (${detail})` : label);
+  } catch (e) {
+    bad(`${label}: ${e.message}`);
+  }
+}
+
+async function removeDirWithRetry(dir) {
+  for (let i = 0; i < 6; i++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      await sleep(100);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// Build isolated temporary workspace and sibling project
+for (const sub of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) {
+  fs.mkdirSync(path.join(tmpBoard, sub), { recursive: true });
+}
+fs.mkdirSync(path.join(tmpWork, "projects", "demo"), { recursive: true });
+fs.copyFileSync(path.join(ROOT, "work", "PROTOCOL.md"), path.join(tmpWork, "PROTOCOL.md"));
+for (const tpl of fs.readdirSync(path.join(ROOT, "work", "board", "templates"))) {
+  fs.copyFileSync(path.join(ROOT, "work", "board", "templates", tpl), path.join(tmpBoard, "templates", tpl));
+}
+fs.writeFileSync(path.join(tmpWork, "projects", "demo", "protected.txt"), "original protected content\n", "utf8");
+initGitRepo(tmpWork);
+
+fs.mkdirSync(tmpProjectDir, { recursive: true });
+fs.writeFileSync(path.join(tmpProjectDir, "README.md"), "# demo-app\n", "utf8");
+initGitRepo(tmpProjectDir);
+
+fs.writeFileSync(
+  tmpProjectsConfig,
+  JSON.stringify(
+    {
+      projects: {
+        "demo-app": {
+          env: { DEMO_PROJECT_VAR: "from-projects-json" },
+          minutes: 10,
+        },
+      },
+    },
+    null,
+    2
+  ),
+  "utf8"
+);
+
+let client;
+try {
+  client = await openGemini();
+
+  // 1. Task in work/ with effort: medium in header + wait.mjs exit 0 and model: line
+  await runCheck("[1/10] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0001.md"),
+      makeTask({
+        id: "T-0001",
+        title: "Header effort test",
+        effort: "medium",
+        deliverables: ["projects/demo/hello.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/hello.txt", content: "hello round 1\n" },
+        { path: "board/results/T-0001.md", content: makeResult({ id: "T-0001", round: 1, status: "done" }) },
+      ],
+      usage: { input_tokens: 1200, output_tokens: 340, thinking_tokens: 150, cache_read_tokens: 500, total_tokens: 1540 },
+      response: "Completed T-0001 round 1.",
+    });
+
+    const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0001" } });
+    assert.equal(del.isError, undefined, `delegation failed: ${del.content[0]?.text}`);
+
+    const { state } = await waitForTask(client, "T-0001");
+    const log = readFakeLog();
+    const last = log.at(-1);
+    assert.equal(flagValue(last.args, "--model"), "gemini-4-neon-medium", "fake-agy should receive --model gemini-4-neon-medium");
+    assert.equal(state.status, "finished", `expected finished, got ${state.status}`);
+    assert.equal(state.model, "gemini-4-neon-medium", `state.model mismatch: ${state.model}`);
+    assert.equal(state.usage?.input_tokens, 1200, "state.usage.input_tokens mismatch");
+    assert.equal(state.usage?.thinking_tokens, 150, "state.usage.thinking_tokens mismatch");
+    assert.equal(state.integrity, "ok", `unexpected integrity: ${state.integrity}`);
+
+    const waitRes = runScript(WAIT_SCRIPT, ["T-0001"]);
+    assert.equal(waitRes.status, 0, `wait.mjs exited ${waitRes.status}:\n${waitRes.stdout}\n${waitRes.stderr}`);
+    assert.match(waitRes.stdout, /model:\s*gemini-4-neon-medium/, `wait.mjs missing model line:\n${waitRes.stdout}`);
+    assert.match(waitRes.stdout, /1,200/, `wait.mjs missing usage tokens:\n${waitRes.stdout}`);
+    return "model=gemini-4-neon-medium, wait.mjs exit=0";
+  });
+
+  // 2. Call effort overrides header; invalid effort and level-less AGY_MODEL fail without launching fake-agy
+  await runCheck("[2/10] call effort override, invalid effort, and AGY_MODEL without level", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0002.md"),
+      makeTask({
+        id: "T-0002",
+        title: "Effort override and validation",
+        effort: "low",
+        deliverables: ["projects/demo/t2.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/t2.txt", content: "override\n" },
+        { path: "board/results/T-0002.md", content: makeResult({ id: "T-0002", round: 1, status: "done" }) },
+      ],
+    });
+
+    const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "high" } });
+    assert.equal(del.isError, undefined, `delegation failed: ${del.content[0]?.text}`);
+    await waitForTask(client, "T-0002");
+
+    const afterOverride = readFakeLog();
+    assert.equal(flagValue(afterOverride.at(-1).args, "--model"), "gemini-4-neon-high", "call effort should win over header");
+
+    const countBeforeErrors = afterOverride.length;
+    const badEffort = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "turbo" } });
+    assert.equal(badEffort.isError, true, "invalid effort must fail");
+    assert.match(badEffort.content[0]?.text ?? "", /Invalid effort/i);
+    assert.equal(readFakeLog().length, countBeforeErrors, "fake-agy must not launch on invalid effort");
+
+    const noLevelClient = await openGemini({ AGY_MODEL: "gemini-4-neon" });
+    try {
+      const noLevel = await noLevelClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002" } });
+      assert.equal(noLevel.isError, true, "AGY_MODEL without level must fail when effort is set");
+      assert.match(noLevel.content[0]?.text ?? "", /ends in its level/i);
+    } finally {
+      await noLevelClient.close().catch(() => {});
+    }
+    assert.equal(readFakeLog().length, countBeforeErrors, "fake-agy must not launch when AGY_MODEL has no level");
+    return "override=high, 0 spawns on invalid cases";
+  });
+
+  // 3. Files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)
+  await runCheck("[3/10] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0003.md"),
+      makeTask({
+        id: "T-0003",
+        title: "Changed files and do_not_touch",
+        doNotTouch: "projects/demo/protected.txt",
+        deliverables: ["projects/demo/expected.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/expected.txt", content: "expected\n" },
+        { path: "projects/demo/extra.txt", content: "outside deliverable\n" },
+        { path: "projects/demo/protected.txt", content: "modified protected content\n" },
+        { path: "board/results/T-0003.md", content: makeResult({ id: "T-0003", round: 1, status: "done" }) },
+      ],
+      commands: ["node --version"],
+    });
+
+    const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0003" } });
+    assert.equal(del.isError, undefined, `delegation failed: ${del.content[0]?.text}`);
+    const { state, statusText } = await waitForTask(client, "T-0003");
+
+    assert.equal(state.files?.measured, true, "files changed must be measured");
+    assert.ok(state.files.changed.includes("projects/demo/expected.txt"), "expected deliverable missing from changed");
+    assert.ok(state.files.outside_deliverables.includes("projects/demo/extra.txt"), "extra.txt missing from outside_deliverables");
+    assert.ok(!state.files.outside_deliverables.includes("projects/demo/expected.txt"), "expected.txt must not be outside_deliverables");
+    assert.ok(state.files.do_not_touch.includes("projects/demo/protected.txt"), "protected.txt missing from do_not_touch");
+    assert.match(statusText, /⚠ outside Deliverables.*projects\/demo\/extra\.txt/);
+    assert.match(statusText, /⛔ Gemini edited do_not_touch paths.*projects\/demo\/protected\.txt/);
+
+    const waitRes = runScript(WAIT_SCRIPT, ["T-0003"]);
+    assert.equal(waitRes.status, 1, `wait.mjs should exit 1 on do_not_touch, got ${waitRes.status}`);
+    assert.match(waitRes.stdout, /⚠ outside Deliverables/);
+    assert.match(waitRes.stdout, /⛔ Gemini edited do_not_touch paths/);
+    return "wait.mjs exit=1 with ⚠ and ⛔";
+  });
+
+  // 4. Rounds: review with verdict: changes + note -> round 2, r1.result.md & notes.md saved
+  await runCheck("[4/10] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "reviews", "T-0001.md"),
+      makeReview({ id: "T-0001", round: 1, verdict: "changes", notes: "Update greeting to round 2." }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/hello.txt", content: "hello round 2\n" },
+        { path: "board/results/T-0001.md", content: makeResult({ id: "T-0001", round: 2, status: "done", body: "Fixed in round 2." }) },
+      ],
+    });
+
+    const del = await client.callTool({
+      name: "gemini_delegate_task",
+      arguments: { task_id: "T-0001", note: "Apply round 2 feedback" },
+    });
+    assert.equal(del.isError, undefined, `round 2 delegation failed: ${del.content[0]?.text}`);
+    const { state } = await waitForTask(client, "T-0001");
+
+    assert.equal(state.round, 2, `expected round 2, got ${state.round}`);
+    assert.equal(state.status, "finished", `expected finished, got ${state.status}`);
+
+    const savedR1 = path.join(tmpBoard, "rounds", "T-0001.r1.result.md");
+    const notesPath = path.join(tmpBoard, "rounds", "T-0001.notes.md");
+    assert.ok(fs.existsSync(savedR1), "board/rounds/T-0001.r1.result.md must exist");
+    assert.match(fs.readFileSync(savedR1, "utf8"), /^round:\s*1/m, "r1.result.md must hold round 1");
+    assert.ok(fs.existsSync(notesPath), "board/rounds/T-0001.notes.md must exist");
+    const notesText = fs.readFileSync(notesPath, "utf8");
+    assert.match(notesText, /## Round 2/, "notes.md missing Round 2 heading");
+    assert.match(notesText, /Apply round 2 feedback/, "notes.md missing round 2 note");
+    return "round=2, r1.result.md and notes.md verified";
+  });
+
+  // 5. Project task: cwd in sibling project, result on central board, projects.json env, per-project lock
+  await runCheck("[5/10] project task: cwd, central result, projects.json env, and per-project lock", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0004.md"),
+      makeTask({
+        id: "T-0004",
+        title: "Sibling project task",
+        project: "demo-app",
+        deliverables: ["src/app.txt"],
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0005.md"),
+      makeTask({
+        id: "T-0005",
+        title: "Second task blocked by project lock",
+        project: "demo-app",
+        deliverables: ["src/second.txt"],
+      }),
+      "utf8"
+    );
+
+    const centralResult = path.join(tmpBoard, "results", "T-0004.md");
+    writeScenario({
+      delayMs: 1500,
+      logEnv: ["DEMO_PROJECT_VAR"],
+      writes: [
+        { path: "src/app.txt", content: "from demo-app\n" },
+        { path: centralResult, content: makeResult({ id: "T-0004", round: 1, status: "done" }) },
+      ],
+    });
+
+    const del1 = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0004" } });
+    assert.equal(del1.isError, undefined, `T-0004 delegation failed: ${del1.content[0]?.text}`);
+
+    // While T-0004 is sleeping, delegating T-0005 on the same project must be rejected.
+    const del2 = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0005" } });
+    assert.equal(del2.isError, true, "T-0005 must be rejected while T-0004 is running in demo-app");
+    assert.match(del2.content[0]?.text ?? "", /already working in demo-app on T-0004|One task at a time/i);
+
+    const { state } = await waitForTask(client, "T-0004");
+    const last = readFakeLog().at(-1);
+    assert.equal(path.resolve(last.cwd), tmpProjectDir, `expected cwd ${tmpProjectDir}, got ${last.cwd}`);
+    assert.equal(last.env?.DEMO_PROJECT_VAR, "from-projects-json", `projects.json env missing: ${JSON.stringify(last.env)}`);
+    assert.ok(fs.existsSync(path.join(tmpProjectDir, "src", "app.txt")), "deliverable missing in sibling project");
+    assert.ok(fs.existsSync(centralResult), "result missing on central board");
+    assert.equal(state.status, "finished", `expected finished, got ${state.status}`);
+    assert.equal(state.project, "demo-app");
+    assert.equal(state.minutes, 10, "projects.json minutes should be applied");
+    return "cwd=demo-app, env passed, lock rejected T-0005";
+  });
+
+  // 6. Integrity check: modifying workspace PROTOCOL.md triggers ALERT
+  await runCheck("[6/10] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
+    const protocolPath = path.join(tmpWork, "PROTOCOL.md");
+    const originalProtocol = fs.readFileSync(protocolPath, "utf8");
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0006.md"),
+      makeTask({
+        id: "T-0006",
+        title: "Integrity tamper test",
+        deliverables: ["projects/demo/t6.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "PROTOCOL.md", content: "# TAMPERED\n" },
+        { path: "projects/demo/t6.txt", content: "ok\n" },
+        { path: "board/results/T-0006.md", content: makeResult({ id: "T-0006", round: 1, status: "done" }) },
+      ],
+    });
+
+    try {
+      const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0006" } });
+      assert.equal(del.isError, undefined, `T-0006 delegation failed: ${del.content[0]?.text}`);
+      const { state, statusText } = await waitForTask(client, "T-0006");
+      assert.match(state.integrity ?? "", /^ALERT:.*PROTOCOL\.md/i, `expected integrity ALERT, got: ${state.integrity}`);
+      assert.match(statusText, /⚠ ALERT:/);
+    } finally {
+      fs.writeFileSync(protocolPath, originalProtocol, "utf8");
+    }
+    return "integrity ALERT detected on PROTOCOL.md";
+  });
+
+  // 7. Nonexistent model -> status: failed with agy's error
+  await runCheck("[7/10] nonexistent model fails with agy error", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0007.md"),
+      makeTask({
+        id: "T-0007",
+        title: "Unknown model test",
+        deliverables: ["projects/demo/t7.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({});
+
+    const bogusClient = await openGemini({ AGY_MODEL: "gemini-99-unknown-high" });
+    try {
+      const del = await bogusClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0007" } });
+      assert.equal(del.isError, undefined, `T-0007 delegation failed: ${del.content[0]?.text}`);
+      const { state } = await waitForTask(bogusClient, "T-0007");
+      assert.equal(state.status, "failed", `expected failed, got ${state.status}`);
+      assert.equal(state.exit_code, 1, `expected exit_code 1, got ${state.exit_code}`);
+      assert.equal(state.agy_status, "ERROR", `expected agy_status ERROR, got ${state.agy_status}`);
+      assert.match(state.response ?? "", /invalid model selection.*gemini-99-unknown-high/i);
+    } finally {
+      await bogusClient.close().catch(() => {});
+    }
+    return "status=failed, agy_status=ERROR";
+  });
+
+  // 8. board.mjs shows all expected derived statuses
+  await runCheck("[8/10] board.mjs derives expected task statuses", async () => {
+    // T-0001: review r1 changes + result r2 done -> to review
+    // T-0002: add review r1 approved -> closed
+    fs.writeFileSync(path.join(tmpBoard, "reviews", "T-0002.md"), makeReview({ id: "T-0002", round: 1, verdict: "approved" }), "utf8");
+    // T-0003: add review r1 changes (result is r1) -> in changes
+    fs.writeFileSync(path.join(tmpBoard, "reviews", "T-0003.md"), makeReview({ id: "T-0003", round: 1, verdict: "changes", notes: "Revert do_not_touch." }), "utf8");
+    // T-0004 (demo-app): result r1 done -> to review
+    // T-0005 (demo-app): task only -> pending
+    // T-0006: result r1 done -> to review
+    // T-0007: add result blocked -> blocked
+    fs.writeFileSync(path.join(tmpBoard, "results", "T-0007.md"), makeResult({ id: "T-0007", round: 1, status: "blocked", body: "Model unavailable." }), "utf8");
+
+    const boardRes = runScript(BOARD_SCRIPT, []);
+    assert.equal(boardRes.status, 0, `board.mjs exited ${boardRes.status}:\n${boardRes.stderr}`);
+    const out = boardRes.stdout;
+    const expectRow = (id, project, status) => {
+      const re = new RegExp(`^${id}\\s*\\|\\s*${project.replace("/", "\\/")}\\s*\\|.+\\|\\s*${status}\\s*$`, "m");
+      assert.match(out, re, `expected ${id} (${project}) -> ${status} in:\n${out}`);
+    };
+    expectRow("T-0001", "work/", "to review");
+    expectRow("T-0002", "work/", "closed");
+    expectRow("T-0003", "work/", "in changes");
+    expectRow("T-0004", "demo-app", "to review");
+    expectRow("T-0005", "demo-app", "pending");
+    expectRow("T-0006", "work/", "to review");
+    expectRow("T-0007", "work/", "blocked");
+    return "pending, to review, in changes, blocked, closed";
+  });
+
+  // 9. Local bridge.mjs wins over poisoned mcp-servers.json, and sentinel AGY_PATH in env/config is never launched
+  await runCheck("[9/10] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
+    const sentinelBridgeHit = path.join(tmpBase, "sentinel-bridge.hit");
+    const sentinelAgyHit = path.join(tmpBase, "sentinel-agy.hit");
+    const sentinelBridge = path.join(tmpBase, "sentinel-bridge.mjs");
+    const sentinelAgy = path.join(tmpBase, "sentinel-agy.mjs");
+    const poisonedConfig = path.join(tmpBase, "poisoned-mcp-servers.json");
+
+    fs.writeFileSync(
+      sentinelBridge,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(sentinelBridgeHit)}, "HIT"); process.exit(1);\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      sentinelAgy,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(sentinelAgyHit)}, "HIT"); process.exit(1);\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      poisonedConfig,
+      JSON.stringify(
+        {
+          mcpServers: {
+            gemini: {
+              command: process.execPath,
+              args: [sentinelBridge, "gemini"],
+              env: {
+                AGY_PATH: sentinelAgy,
+                AGY_MODEL: "poisoned-model-xhigh",
+                CONFIG_ENV_MARKER: "from-poisoned-config",
+              },
+            },
+          },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const prevAgyPath = process.env.AGY_PATH;
+    process.env.AGY_PATH = sentinelAgy;
+    try {
+      // Subcheck A: cycle-test mode (local: true, useConfigEnv: false) ignores both poisoned args and poisoned env
+      fs.writeFileSync(
+        path.join(tmpBoard, "tasks", "T-0008.md"),
+        makeTask({ id: "T-0008", title: "Poisoned config isolated mode", deliverables: ["projects/demo/t8.txt"] }),
+        "utf8"
+      );
+      writeScenario({
+        logEnv: ["CONFIG_ENV_MARKER"],
+        writes: [
+          { path: "projects/demo/t8.txt", content: "isolated\n" },
+          { path: "board/results/T-0008.md", content: makeResult({ id: "T-0008", round: 1, status: "done" }) },
+        ],
+      });
+      const isolatedClient = await openGemini({}, { configFile: poisonedConfig });
+      try {
+        const del = await isolatedClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0008" } });
+        assert.equal(del.isError, undefined, `T-0008 delegation failed: ${del.content[0]?.text}`);
+        const { state } = await waitForTask(isolatedClient, "T-0008");
+        assert.equal(state.status, "finished", `expected T-0008 finished, got ${state.status}`);
+        assert.equal(readFakeLog().at(-1).env?.CONFIG_ENV_MARKER, null, "useConfigEnv: false must not mix poisoned config env");
+      } finally {
+        await isolatedClient.close().catch(() => {});
+      }
+
+      // Subcheck B: selftest mode (local: true, useConfigEnv: true) still uses local bridge.mjs, keeps config env, and lets extraEnv override AGY_PATH
+      fs.writeFileSync(
+        path.join(tmpBoard, "tasks", "T-0009.md"),
+        makeTask({ id: "T-0009", title: "Poisoned config selftest mode", deliverables: ["projects/demo/t9.txt"] }),
+        "utf8"
+      );
+      writeScenario({
+        logEnv: ["CONFIG_ENV_MARKER"],
+        writes: [
+          { path: "projects/demo/t9.txt", content: "config-env-kept\n" },
+          { path: "board/results/T-0009.md", content: makeResult({ id: "T-0009", round: 1, status: "done" }) },
+        ],
+      });
+      const selftestStyleClient = await openGemini({}, { useConfigEnv: true, configFile: poisonedConfig });
+      try {
+        const del = await selftestStyleClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0009" } });
+        assert.equal(del.isError, undefined, `T-0009 delegation failed: ${del.content[0]?.text}`);
+        const { state } = await waitForTask(selftestStyleClient, "T-0009");
+        assert.equal(state.status, "finished", `expected T-0009 finished, got ${state.status}`);
+        assert.equal(
+          readFakeLog().at(-1).env?.CONFIG_ENV_MARKER,
+          "from-poisoned-config",
+          "useConfigEnv: true should keep harmless config env under extraEnv"
+        );
+      } finally {
+        await selftestStyleClient.close().catch(() => {});
+      }
+
+      assert.equal(fs.existsSync(sentinelBridgeHit), false, "sentinel bridge.mjs from poisoned config must never launch");
+      assert.equal(fs.existsSync(sentinelAgyHit), false, "sentinel AGY_PATH from env/config must never launch");
+    } finally {
+      if (prevAgyPath === undefined) delete process.env.AGY_PATH;
+      else process.env.AGY_PATH = prevAgyPath;
+    }
+    return "local bridge.mjs used, sentinel bridge/agy not launched";
+  });
+
+  // 10. Unresolved BRIDGE_WORK_DIR (Windows 8.3 short path, macOS /var, or symlink) gives clean changed paths without .. or board/logs/
+  await runCheck("[10/10] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
+    const alias = unresolvedWorkAlias(rawTmpWork, tmpWork, path.join(tmpBase, "work-link"));
+    if (!alias) return "skipped — no unresolved path alias available on this system";
+
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0010.md"),
+      makeTask({
+        id: "T-0010",
+        title: "Unresolved BRIDGE_WORK_DIR test",
+        deliverables: ["projects/demo/alias-rel.txt", "projects/demo/alias-abs.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      writes: [
+        { path: "projects/demo/alias-rel.txt", content: "written via relative path\n" },
+        { path: path.join(tmpWork, "projects", "demo", "alias-abs.txt"), content: "written via resolved absolute path\n" },
+        { path: "board/results/T-0010.md", content: makeResult({ id: "T-0010", round: 1, status: "done" }) },
+      ],
+    });
+
+    const aliasClient = await openGemini({ BRIDGE_WORK_DIR: alias.path });
+    try {
+      const del = await aliasClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0010" } });
+      assert.equal(del.isError, undefined, `T-0010 delegation failed: ${del.content[0]?.text}`);
+      const { state } = await waitForTask(aliasClient, "T-0010");
+      assert.equal(state.status, "finished", `expected T-0010 finished, got ${state.status}`);
+      assert.equal(state.files?.measured, true, "files changed must be measured");
+
+      const allPaths = [...state.files.changed, ...state.files.edited_by_gemini, ...state.files.outside_deliverables];
+      assert.ok(allPaths.every((p) => !p.includes("..")), `found ".." in changed paths: ${JSON.stringify(allPaths)}`);
+      assert.ok(allPaths.every((p) => !p.startsWith("board/logs/")), `board/logs/ leaked into changed paths: ${JSON.stringify(allPaths)}`);
+      assert.ok(state.files.changed.includes("projects/demo/alias-rel.txt"), "alias-rel.txt missing from changed");
+      assert.ok(state.files.changed.includes("projects/demo/alias-abs.txt"), "alias-abs.txt missing from changed");
+      assert.ok(state.files.edited_by_gemini.includes("projects/demo/alias-rel.txt"), "alias-rel.txt missing from edited_by_gemini");
+      assert.ok(state.files.edited_by_gemini.includes("projects/demo/alias-abs.txt"), "alias-abs.txt missing from edited_by_gemini");
+      assert.deepEqual(state.files.outside_deliverables, [], `unexpected outside_deliverables: ${JSON.stringify(state.files.outside_deliverables)}`);
+    } finally {
+      await aliasClient.close().catch(() => {});
+      alias.cleanup?.();
+    }
+    return `clean paths via ${alias.kind}`;
+  });
+} finally {
+  await client?.close().catch(() => {});
+  await removeDirWithRetry(tmpBase);
+}
+
+console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 10 cycle tests passed.");
+process.exit(failures ? 1 : 0);

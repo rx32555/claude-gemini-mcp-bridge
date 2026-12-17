@@ -32,7 +32,14 @@ if (!fs.existsSync(path.join(ROOT, "node_modules", "@modelcontextprotocol", "sdk
 }
 
 // 3. MCP servers
+// Reset BRIDGE_DEPTH=0 so selftest passes even when run by an agent launched by the bridge,
+// and point AGY_PATH/CLAUDE_PATH at nonexistent paths so the real CLIs can never be invoked.
 const { connect } = await import(pathToFileURL(path.join(ROOT, "tools", "mcp-client.mjs")).href);
+const serverEnv = {
+  BRIDGE_DEPTH: "0",
+  AGY_PATH: path.join(ROOT, "tools", "__nonexistent-agy__"),
+  CLAUDE_PATH: path.join(ROOT, "tools", "__nonexistent-claude__"),
+};
 const expected = {
   gemini: ["gemini_delegate_task", "gemini_status", "gemini_ask"],
   claude: ["claude_ask", "claude_review_task"],
@@ -41,7 +48,8 @@ const expected = {
 for (const [name, tools] of Object.entries(expected)) {
   let client;
   try {
-    client = await connect(name, { quiet: true });
+    // Always test this folder's bridge.mjs and filesystem server, while keeping config/mcp-servers.json env underneath serverEnv.
+    client = await connect(name, { quiet: true, local: true, extraEnv: serverEnv });
     const listed = (await client.listTools()).tools.map((t) => t.name);
     const missing = tools.filter((t) => !listed.includes(t));
     if (missing.length) bad(`server ${name}: missing tools ${missing.join(", ")}`);

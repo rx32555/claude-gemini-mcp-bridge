@@ -32,21 +32,42 @@ export function defaultServers() {
   };
 }
 
-function servers() {
-  const file = path.join(ROOT, "config", "mcp-servers.json");
-  if (!fs.existsSync(file)) return defaultServers();
-  return { ...defaultServers(), ...JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")).mcpServers };
+const DEFAULT_CONFIG_FILE = path.join(ROOT, "config", "mcp-servers.json");
+
+function servers(configFile = DEFAULT_CONFIG_FILE) {
+  if (!fs.existsSync(configFile)) return defaultServers();
+  return { ...defaultServers(), ...JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^﻿/, "")).mcpServers };
 }
 
-export async function connect(name, { extraEnv = {}, quiet = false } = {}) {
-  const def = servers()[name];
-  if (!def) throw new Error(`Unknown server "${name}". Options: ${Object.keys(servers()).join(", ")}`);
+function mergeEnv(...layers) {
+  const out = {};
+  for (const layer of layers) {
+    for (const [k, v] of Object.entries(layer ?? {})) {
+      if (process.platform === "win32") {
+        const prev = Object.keys(out).find((x) => x.toLowerCase() === k.toLowerCase());
+        if (prev && prev !== k) delete out[prev];
+      }
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export async function connect(
+  name,
+  { extraEnv = {}, quiet = false, local = false, useConfigEnv = true, configFile = DEFAULT_CONFIG_FILE } = {}
+) {
+  const defaults = defaultServers();
+  const configured = local && !useConfigEnv ? null : servers(configFile);
+  const def = local ? defaults[name] : configured[name];
+  if (!def) throw new Error(`Unknown server "${name}". Options: ${Object.keys(local ? defaults : configured).join(", ")}`);
+  const configEnv = useConfigEnv ? (configured[name]?.env ?? {}) : {};
   const client = new Client({ name: "mcp-client", version: "1.0.0" });
   await client.connect(
     new StdioClientTransport({
       command: def.command,
       args: def.args,
-      env: { ...process.env, ...(def.env ?? {}), ...extraEnv },
+      env: mergeEnv(process.env, configEnv, extraEnv),
       stderr: quiet ? "ignore" : "inherit",
     })
   );
