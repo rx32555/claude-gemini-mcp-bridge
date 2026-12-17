@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
 ### Added
 - Single-segment `*` / `?` wildcards (no `**`) and leading `!` exclusions (removing matches from earlier entries) for plain string entries in `worktree_links` (`config/projects.json`): expanded against the original project in stable deduplicated order, leaving tracked files/folders already checked out in the worktree and `.git` untouched without warning, emitting an informational note when a wildcard matches nothing, and skipping `{ path, from }` objects with wildcards with a warning. `tools/worktree.mjs` also expands wildcard entries when unlinking before `merge`/`discard`.
 - Leading `~` home-directory expansion in `worktree_links` `{ "path", "from" }` entries (matching `worktrees_dir`).
@@ -98,7 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.0.0...v1.1.0
