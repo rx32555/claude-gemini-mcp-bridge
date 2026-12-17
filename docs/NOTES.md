@@ -209,6 +209,27 @@ Things learned while building and using the bridge. Versions matter: these were 
   runs of `setup.mjs` pass `force: true` to bypass the cache and report newer releases at the end. Set
   `BRIDGE_UPDATE_CHECK=0` to disable all update checks (no git, no network, no cache I/O).
 
+- **Startup MCP `instructions`**: before connecting, `tools/bridge.mjs gemini` calls `readCachedUpdate({ root: ROOT })`
+  synchronously (zero network, respects `BRIDGE_UPDATE_CHECK=0`) comparing the cached `latest` tag against the current
+  `package.json` version. Only when a newer release is cached does it pass `instructions` to `new McpServer(...)` so the
+  client receives the update notice immediately on connect and asks the user whether to apply it.
+- **Safe `--update`, rollback, and ZIP conversion (`setup.mjs`)**:
+  - Before changing any files, `runUpdate` checks: (1) `engines.node` in `@{u}:package.json` against `process.versions.node`
+    (supporting standard semver range comparators and `||`), (2) active `running` task states in the configured workspace's
+    `board/logs/*.state.json` within `limit + 2` min (matching `bridge.mjs`'s `projectBusy`, bypassed with `--force`), and
+    (3) when `package-lock.json` is in `git diff --name-only HEAD @{u}`, running `node` processes executing this folder's
+    `tools/bridge.mjs` (queried via PowerShell `Get-CimInstance Win32_Process` with UTF-8 output encoding on Windows, or
+    `ps -ww -eo pid=,args=` elsewhere; injectable in offline tests via `BRIDGE_TEST_PROCESSES`; warns and continues if the
+    OS query fails).
+  - If `npm ci` or `tools/selftest.mjs` fails after `git merge --ff-only`, `setup.mjs` offers (default yes) to roll back
+    with `git reset --hard <previous SHA>` and re-run `npm ci` if `package-lock.json` changed, printing the exact manual
+    recovery command if declined or if rollback fails.
+  - When a folder has no `.git`, both `setup.mjs --update` and normal `setup.mjs` offer to convert the ZIP download into
+    an updatable git copy (`git init -b main`, `origin` from `package.json` `repository`, `git fetch --tags origin`,
+    `git reset --mixed refs/tags/v<version>`, verify `git status --porcelain=v1 --untracked-files=no` is clean, then set
+    upstream `origin/main`). If the tag is missing, fetch fails, or tracked files differ, only the newly created `.git`
+    folder is removed and manual ZIP instructions are printed.
+
 ## Tests without quota
 
 - `npm test` runs `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` (`npm run test:cycle` and

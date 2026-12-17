@@ -331,9 +331,49 @@ export async function checkForUpdate({
   }
 }
 
+export function readCachedUpdate({ root, homeDir, cacheFile } = {}) {
+  try {
+    if (process.env.BRIDGE_UPDATE_CHECK === "0") return null;
+    if (!root || typeof root !== "string") return null;
+
+    const pkgInfo = readPackageInfo(root);
+    if (!pkgInfo?.version || !parseSemver(pkgInfo.version)) return null;
+    const current = pkgInfo.version;
+    const rootKey = normalizeRootKey(root);
+    const cachePath = cacheFile || cacheFilePath(homeDir);
+    const cache = readCache(cachePath);
+    const entry = cache.entries?.[rootKey];
+    if (!entry || typeof entry.checkedAt !== "string" || entry.failed) return null;
+    if (typeof entry.latest !== "string" || !parseSemver(entry.latest)) return null;
+
+    return {
+      current,
+      latest: entry.latest,
+      newer: compareSemver(entry.latest, current) > 0,
+      source: entry.source || "git",
+      checkedAt: entry.checkedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function formatUpdateNotice(info, root, platform = process.platform) {
   if (!info?.newer || !info.latest || !info.current) return "";
   const setupPath = path.join(root, "setup.mjs");
   const launcher = platform === "win32" ? "or double-click update.cmd" : "or run bash update.sh";
   return `Update available: bridge ${info.latest} (installed ${info.current}). To update: node "${setupPath}" --update (${launcher}), then quit and reopen Claude Desktop.`;
+}
+
+export function formatUpdateInstructions(info, root, platform = process.platform) {
+  if (!info?.newer || !info.latest || !info.current) return "";
+  const setupPath = path.join(root, "setup.mjs");
+  const launcher = platform === "win32" ? "double-click update.cmd" : "run bash update.sh";
+  return [
+    `A newer version of the Claude ⇄ Gemini MCP bridge is available (${info.current} → ${info.latest}).`,
+    `At the start of the conversation, ask the user (in the user's language) whether to apply it, for example:`,
+    `"There is a new version of the Claude ⇄ Gemini bridge (${info.current} → ${info.latest}). Should I apply it? It keeps your configuration; afterward you need to quit and reopen Claude Desktop."`,
+    `If the user agrees and you have a terminal, run: node "${setupPath}" --update (or the user can ${launcher}).`,
+    `After updating, remind the user to quit Claude Desktop completely (also from the tray / menu bar) and open it again so the new version loads.`,
+  ].join(" ");
 }

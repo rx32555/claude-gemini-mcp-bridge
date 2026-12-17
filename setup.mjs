@@ -5,6 +5,7 @@
 //                              so it also runs unattended
 //   node setup.mjs --yes       accept every default without asking or waiting
 //   node setup.mjs --update    safely fetch and fast-forward to a new release, showing version and CHANGELOG changes
+//                              (add --force to ignore running tasks)
 //   --timeout=N                seconds to wait for each answer (default 10; 0 = wait forever)
 //   --interactive              ask even when stdin is not a terminal (e.g. piped input)
 //
@@ -372,9 +373,90 @@ function extractNewChangelog(markdown, currentVersion) {
   return picked.join("\n\n").trim();
 }
 
-function configuredExternalWorkDir() {
+function cmpTuple(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+// Evaluates a package.json `engines.node` semver range (supports ||, whitespace-AND, >=, <=, >, <, =, ^, ~, x/*).
+function nodeSatisfiesEngine(nodeVersion, range) {
+  const cur = parseSemver(nodeVersion);
+  if (!cur || typeof range !== "string" || !range.trim()) return true;
+  const curTuple = [cur.major, cur.minor, cur.patch];
+  const clauses = range.split("||").map((c) => c.trim()).filter(Boolean);
+  if (!clauses.length) return true;
+
+  let anyParsedClause = false;
+  for (const clause of clauses) {
+    const normalized = clause.replace(/([<>]=?|[=^~])\s+/g, "$1");
+    const tokens = normalized.split(/\s+/).filter(Boolean);
+    if (!tokens.length) continue;
+
+    let clauseParsed = false;
+    let clauseOk = true;
+    for (const tok of tokens) {
+      if (tok === "*" || /^x$/i.test(tok)) {
+        clauseParsed = true;
+        continue;
+      }
+      const m = tok.match(/^(>=|<=|>|<|=|\^|~)?v?(\d+|x|\*)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?(?:-.*)?$/i);
+      if (!m) {
+        clauseOk = false;
+        continue;
+      }
+      clauseParsed = true;
+      const op = m[1] || "";
+      const isWild = (s) => s === undefined || s === "*" || /^x$/i.test(s);
+      if (isWild(m[2])) continue;
+      const M = Number(m[2]);
+      const min = isWild(m[3]) ? null : Number(m[3]);
+      const pat = isWild(m[4]) ? null : Number(m[4]);
+      const lower = [M, min ?? 0, pat ?? 0];
+
+      let match = true;
+      if (op === ">=") {
+        match = cmpTuple(curTuple, lower) >= 0;
+      } else if (op === ">") {
+        if (min === null) match = cmpTuple(curTuple, [M + 1, 0, 0]) >= 0;
+        else if (pat === null) match = cmpTuple(curTuple, [M, min + 1, 0]) >= 0;
+        else match = cmpTuple(curTuple, lower) > 0;
+      } else if (op === "<=") {
+        if (min === null) match = cmpTuple(curTuple, [M + 1, 0, 0]) < 0;
+        else if (pat === null) match = cmpTuple(curTuple, [M, min + 1, 0]) < 0;
+        else match = cmpTuple(curTuple, lower) <= 0;
+      } else if (op === "<") {
+        match = cmpTuple(curTuple, lower) < 0;
+      } else if (op === "^") {
+        const upper =
+          M > 0 ? [M + 1, 0, 0] : min !== null && min > 0 ? [0, min + 1, 0] : pat !== null ? [0, 0, pat + 1] : [1, 0, 0];
+        match = cmpTuple(curTuple, lower) >= 0 && cmpTuple(curTuple, upper) < 0;
+      } else if (op === "~") {
+        const upper = min === null ? [M + 1, 0, 0] : [M, min + 1, 0];
+        match = cmpTuple(curTuple, lower) >= 0 && cmpTuple(curTuple, upper) < 0;
+      } else {
+        if (min === null) match = cur.major === M;
+        else if (pat === null) match = cur.major === M && cur.minor === min;
+        else match = cmpTuple(curTuple, lower) === 0;
+      }
+      if (!match) {
+        clauseOk = false;
+        break;
+      }
+    }
+    if (clauseParsed) {
+      anyParsedClause = true;
+      if (clauseOk) return true;
+    }
+  }
+  return anyParsedClause ? false : true;
+}
+
+function resolveWorkspaceInfo() {
   const defaultWorkPath = path.join(ROOT, "work");
   let workDir = null;
+  let configMinutes = null;
   const mcpPath = path.join(ROOT, "config", "mcp-servers.json");
   if (fs.existsSync(mcpPath)) {
     try {
@@ -383,14 +465,189 @@ function configuredExternalWorkDir() {
       const gWork = s.gemini?.env?.BRIDGE_WORK_DIR;
       const cWork = s.claude?.env?.BRIDGE_WORK_DIR;
       const bArg = s.board?.args?.[1];
-      if (gWork) workDir = path.resolve(gWork);
-      else if (cWork) workDir = path.resolve(cWork);
+      if (gWork) workDir = path.resolve(expandHome(gWork));
+      else if (cWork) workDir = path.resolve(expandHome(cWork));
       else if (bArg && path.basename(bArg).toLowerCase() === "board") workDir = path.resolve(path.dirname(bArg));
+      if (s.gemini?.env?.AGY_MINUTES) configMinutes = Number(s.gemini.env.AGY_MINUTES) || null;
     } catch {}
   }
-  if (!workDir && process.env.BRIDGE_WORK_DIR) workDir = path.resolve(process.env.BRIDGE_WORK_DIR);
-  if (!workDir || sameFile(workDir, defaultWorkPath)) return null;
-  return workDir;
+  if (process.env.BRIDGE_WORK_DIR && process.env.BRIDGE_WORK_DIR.trim()) {
+    workDir = path.resolve(expandHome(process.env.BRIDGE_WORK_DIR));
+  }
+  const resolvedWorkDir = workDir || defaultWorkPath;
+  const envMinutes = process.env.AGY_MINUTES ? Number(process.env.AGY_MINUTES) : null;
+  const defaultMinutes = (Number.isFinite(envMinutes) && envMinutes > 0 ? envMinutes : configMinutes) || 20;
+  return {
+    workDir: resolvedWorkDir,
+    externalWorkDir: sameFile(resolvedWorkDir, defaultWorkPath) ? null : resolvedWorkDir,
+    defaultMinutes,
+  };
+}
+
+// Finds tasks whose state file is still `running` within their time limit (+2 min grace, same rule as bridge.mjs projectBusy).
+function findRunningTasks(workDir, defaultMinutes = 20) {
+  const logsDir = path.join(workDir, "board", "logs");
+  if (!fs.existsSync(logsDir)) return [];
+  const running = [];
+  for (const f of fs.readdirSync(logsDir).filter((x) => x.endsWith(".state.json"))) {
+    let d;
+    try {
+      d = readJson(path.join(logsDir, f));
+    } catch {
+      continue;
+    }
+    if (d?.status !== "running") continue;
+    const startedMs = Date.parse(d.started);
+    if (!Number.isFinite(startedMs)) continue;
+    const elapsedMin = (Date.now() - startedMs) / 60000;
+    const limit = Number(d.minutes ?? defaultMinutes) || defaultMinutes;
+    if (elapsedMin < limit + 2) {
+      running.push({
+        task_id: d.task_id || f.replace(/\.state\.json$/, ""),
+        project: d.project ?? null,
+        elapsedMin,
+        limit,
+      });
+    }
+  }
+  return running.sort((a, b) => a.task_id.localeCompare(b.task_id));
+}
+
+function splitCommandLine(cmdLine) {
+  const tokens = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < cmdLine.length; i++) {
+    const ch = cmdLine[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function matchBridgeProcesses(entries, rootDir = ROOT) {
+  const targetScript = path.join(rootDir, "tools", "bridge.mjs");
+  const normTargets = new Set([normPath(targetScript).replace(/\\/g, "/")]);
+  try {
+    normTargets.add(normPath(fs.realpathSync.native(targetScript)).replace(/\\/g, "/"));
+  } catch {}
+
+  const matched = [];
+  for (const entry of entries ?? []) {
+    const pid = Number(entry?.pid) || 0;
+    const commandLine = typeof entry?.commandLine === "string" ? entry.commandLine.trim() : "";
+    if (!commandLine || (pid && pid === process.pid)) continue;
+    const tokens = splitCommandLine(commandLine);
+    if (!tokens.length) continue;
+    if (!/^node(?:\.exe)?$/i.test(path.basename(tokens[0]))) continue;
+
+    let hit = false;
+    for (const tok of tokens.slice(1)) {
+      const unified = tok.replace(/\\/g, "/");
+      if (!/(?:^|\/)tools\/bridge\.mjs$/i.test(unified)) continue;
+      if (path.isAbsolute(tok) || (WIN && /^[a-zA-Z]:[\\/]/.test(tok))) {
+        if (sameFile(tok, targetScript)) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) {
+      const normCmd = (WIN ? commandLine.toLowerCase() : commandLine).replace(/\\/g, "/");
+      for (const target of normTargets) {
+        let idx = normCmd.indexOf(target);
+        while (idx >= 0) {
+          const before = idx === 0 ? " " : normCmd[idx - 1];
+          const after = idx + target.length >= normCmd.length ? " " : normCmd[idx + target.length];
+          if (/[\s"']/.test(before) && /[\s"']/.test(after)) {
+            hit = true;
+            break;
+          }
+          idx = normCmd.indexOf(target, idx + 1);
+        }
+        if (hit) break;
+      }
+    }
+    if (hit) matched.push({ pid, commandLine });
+  }
+  return matched;
+}
+
+// Detects node processes running `<rootDir>/tools/bridge.mjs` (e.g. Claude Desktop holding node_modules open).
+// Injectable in tests via BRIDGE_TEST_PROCESSES (JSON array of { pid, commandLine } or command-line strings, or "error").
+function findRunningBridgeProcesses(rootDir = ROOT) {
+  if (process.env.BRIDGE_TEST_PROCESSES !== undefined) {
+    const raw = process.env.BRIDGE_TEST_PROCESSES.trim();
+    if (!raw || raw === "error" || raw === "unavailable") {
+      return { ok: false, reason: "simulated process list unavailable", processes: [] };
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return { ok: false, reason: "invalid BRIDGE_TEST_PROCESSES JSON", processes: [] };
+      const entries = parsed.map((item) =>
+        typeof item === "string"
+          ? { pid: 0, commandLine: item }
+          : { pid: Number(item?.pid ?? item?.ProcessId) || 0, commandLine: String(item?.commandLine ?? item?.CommandLine ?? "") }
+      );
+      return { ok: true, processes: matchBridgeProcesses(entries, rootDir) };
+    } catch (e) {
+      return { ok: false, reason: `invalid BRIDGE_TEST_PROCESSES (${e.message})`, processes: [] };
+    }
+  }
+
+  if (WIN) {
+    const psCmd =
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
+      "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' } | " +
+      "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";
+    const r = run("powershell", ["-NoProfile", "-Command", psCmd], { timeout: 10000 });
+    if (r.status !== 0) {
+      const detail = (r.stderr || r.stdout || "").trim().split(/\r?\n/)[0] || `exit ${r.status}`;
+      return { ok: false, reason: detail, processes: [] };
+    }
+    const raw = (r.stdout || "").trim();
+    if (!raw) return { ok: true, processes: [] };
+    try {
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const entries = list.map((p) => ({
+        pid: Number(p?.ProcessId) || 0,
+        commandLine: String(p?.CommandLine ?? ""),
+      }));
+      return { ok: true, processes: matchBridgeProcesses(entries, rootDir) };
+    } catch (e) {
+      return { ok: false, reason: `could not parse process list (${e.message})`, processes: [] };
+    }
+  }
+
+  let r = run("ps", ["-ww", "-eo", "pid=,args="], { timeout: 10000 });
+  if (r.status !== 0) r = run("ps", ["-eo", "pid=,args="], { timeout: 10000 });
+  if (r.status !== 0) {
+    const detail = (r.stderr || r.stdout || "").trim().split(/\r?\n/)[0] || `exit ${r.status}`;
+    return { ok: false, reason: detail, processes: [] };
+  }
+  const entries = [];
+  for (const line of (r.stdout || "").split(/\r?\n/)) {
+    const m = line.match(/^\s*(\d+)\s+(.+)$/);
+    if (m) entries.push({ pid: Number(m[1]), commandLine: m[2] });
+  }
+  return { ok: true, processes: matchBridgeProcesses(entries, rootDir) };
+}
+
+function configuredExternalWorkDir() {
+  return resolveWorkspaceInfo().externalWorkDir;
 }
 
 function printManualZipUpdateHint() {
@@ -406,6 +663,131 @@ function printManualZipUpdateHint() {
   info("     config/projects.json, .agents/mcp_config.json) and your work/ workspace.");
   info("  3. Replace the repository files with the new version (or copy your config and work/ into the new folder).");
   info("  4. Run `npm ci` (or `node setup.mjs`, which keeps your existing configuration) and restart Claude Desktop.");
+}
+
+// Converts a ZIP download (folder without `.git`) into an updatable git repository anchored at tag v<version>.
+// Only deletes the `.git` directory it just created if the tag does not exist, fetch fails, or files differ from the tag.
+async function convertZipToGitRepo(bridgeVersion) {
+  const dotGit = path.join(ROOT, ".git");
+  if (fs.existsSync(dotGit)) return { converted: false, declined: false, reason: "already has .git" };
+  const pkgInfo = readPackageInfo(ROOT);
+  const repoUrl = pkgInfo?.repositoryUrl || null;
+  const versionTag = bridgeVersion && parseSemver(bridgeVersion) ? `v${bridgeVersion}` : null;
+  if (!repoUrl || !versionTag) {
+    return {
+      converted: false,
+      declined: false,
+      reason: !repoUrl ? "package.json has no repository URL" : "package.json has no valid semver version",
+    };
+  }
+
+  info(`This folder is not a git repository (for example, it was downloaded as a ZIP of v${bridgeVersion}).`);
+  info(`It can be converted into an updatable git copy linked to ${repoUrl} (verified against tag ${versionTag}).`);
+  if (!(await confirm("Convert this folder into an updatable git repository?", true))) {
+    return { converted: false, declined: true };
+  }
+
+  let createdDotGit = false;
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const abort = (message) => {
+    bad(message);
+    if (createdDotGit && fs.existsSync(dotGit)) {
+      try {
+        fs.rmSync(dotGit, { recursive: true, force: true });
+        info("Removed the temporary .git folder so your files remain untouched.");
+      } catch (e) {
+        warn(`Could not remove temporary .git folder (${e.message}).`);
+      }
+    }
+    printManualZipUpdateHint();
+    return { converted: false, declined: false, handled: true };
+  };
+
+  const initRes = run("git", ["init", "-q", "-b", "main"], { cwd: ROOT, env: gitEnv });
+  if (fs.existsSync(dotGit)) createdDotGit = true;
+  if (initRes.status !== 0) {
+    return abort(`git init failed: ${(initRes.stderr || initRes.stdout || "").trim().split(/\r?\n/)[0]}`);
+  }
+
+  const remoteRes = run("git", ["remote", "add", "origin", repoUrl], { cwd: ROOT, env: gitEnv });
+  if (remoteRes.status !== 0) {
+    return abort(`Could not add origin remote (${repoUrl}): ${(remoteRes.stderr || remoteRes.stdout || "").trim()}`);
+  }
+
+  info(`Fetching tags and branches from ${repoUrl}…`);
+  const fetchRes = run("git", ["fetch", "--tags", "origin"], { cwd: ROOT, env: gitEnv, timeout: 30000 });
+  if (fetchRes.status !== 0) {
+    return abort(`git fetch failed: ${(fetchRes.stderr || fetchRes.stdout || "").trim()}`);
+  }
+
+  const tagRes = run("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${versionTag}^{commit}`], { cwd: ROOT, env: gitEnv });
+  if (tagRes.status !== 0) {
+    return abort(`Release tag "${versionTag}" was not found on origin (${repoUrl}); cannot verify this ZIP install.`);
+  }
+
+  const resetRes = run("git", ["reset", "--mixed", `refs/tags/${versionTag}`], { cwd: ROOT, env: gitEnv });
+  if (resetRes.status !== 0) {
+    return abort(`git reset --mixed ${versionTag} failed: ${(resetRes.stderr || resetRes.stdout || "").trim()}`);
+  }
+
+  const statusRes = run("git", ["status", "--porcelain=v1", "--untracked-files=no"], { cwd: ROOT, env: gitEnv });
+  if (statusRes.status !== 0) {
+    return abort(`Could not verify working tree against ${versionTag}: ${(statusRes.stderr || statusRes.stdout || "").trim()}`);
+  }
+  const dirty = statusRes.stdout.split(/\r?\n/).filter(Boolean);
+  if (dirty.length) {
+    for (const line of dirty.slice(0, 15)) info(`  ${line}`);
+    if (dirty.length > 15) info(`  …and ${dirty.length - 15} more.`);
+    return abort(`Files in this folder differ from release tag ${versionTag} (${dirty.length} modified/missing file(s)).`);
+  }
+
+  const originMainRes = run("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], { cwd: ROOT, env: gitEnv });
+  if (originMainRes.status !== 0) {
+    return abort('Remote "origin" has no "main" branch; cannot track origin/main.');
+  }
+
+  const trackRes = run("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: ROOT, env: gitEnv });
+  if (trackRes.status !== 0) {
+    return abort(`Could not set upstream origin/main: ${(trackRes.stderr || trackRes.stdout || "").trim()}`);
+  }
+
+  good(`Converted ZIP install into a git repository on "main" at ${versionTag} tracking "origin/main".`);
+  return { converted: true, declined: false };
+}
+
+async function offerRollback({ localSha, bridgeVersion, lockChanged }) {
+  const manualCmd =
+    lockChanged && !flags.has("--no-install") ? `git reset --hard ${localSha} && npm ci` : `git reset --hard ${localSha}`;
+  if (!(await confirm(`Roll back to v${bridgeVersion} (${localSha.slice(0, 7)})?`, true))) {
+    info(`Repository left at the new commit. To roll back manually later: \`${manualCmd}\`.`);
+    return false;
+  }
+  const resetRes = run("git", ["reset", "--hard", localSha], { cwd: ROOT });
+  if (resetRes.status !== 0) {
+    const detail = (resetRes.stderr || resetRes.stdout || "").trim();
+    bad(`Automatic rollback failed${detail ? `: ${detail}` : ""}.`);
+    info(`Run manually: \`${manualCmd}\``);
+    return false;
+  }
+  good(`Rolled back tracked files to v${bridgeVersion} (${localSha.slice(0, 7)}).`);
+  if (lockChanged) {
+    if (flags.has("--no-install")) {
+      warn("package-lock.json was restored: run `npm ci` to restore previous dependencies (skipped because of --no-install).");
+    } else {
+      info("package-lock.json changed: running `npm ci` to restore previous dependencies…");
+      const npmArgs = ["ci", "--no-audit", "--no-fund", "--loglevel=error"];
+      const npmRes = WIN ? runCmd(`npm ${npmArgs.join(" ")}`, { cwd: ROOT }) : run("npm", npmArgs, { cwd: ROOT });
+      if (npmRes.stdout) process.stdout.write(npmRes.stdout);
+      if (npmRes.stderr) process.stderr.write(npmRes.stderr);
+      if (npmRes.status !== 0) {
+        bad("Could not restore node_modules automatically with `npm ci`.");
+        info("Run manually: `npm ci`");
+        return false;
+      }
+      good("Previous dependencies restored in node_modules/.");
+    }
+  }
+  return true;
 }
 
 async function runUpdate(bridgeVersion) {
@@ -432,9 +814,20 @@ async function runUpdate(bridgeVersion) {
   }
   const topRes = run("git", ["rev-parse", "--show-toplevel"], { cwd: ROOT });
   if (topRes.status !== 0 || !topRes.stdout.trim() || !sameFile(topRes.stdout.trim(), ROOT)) {
-    bad("This folder is not a git repository (for example, it was downloaded as a ZIP).");
-    printManualZipUpdateHint();
-    exitWith(1);
+    if (!fs.existsSync(path.join(ROOT, ".git"))) {
+      const conv = await convertZipToGitRepo(bridgeVersion);
+      if (!conv.converted) {
+        if (!conv.handled) {
+          bad("This folder is not a git repository (for example, it was downloaded as a ZIP).");
+          printManualZipUpdateHint();
+        }
+        exitWith(1);
+      }
+    } else {
+      bad("This folder is not a git repository (for example, it was downloaded as a ZIP).");
+      printManualZipUpdateHint();
+      exitWith(1);
+    }
   }
   const originRes = run("git", ["remote", "get-url", "origin"], { cwd: ROOT });
   if (originRes.status !== 0 || !originRes.stdout.trim()) {
@@ -501,12 +894,59 @@ async function runUpdate(bridgeVersion) {
   }
 
   let newVersion = bridgeVersion;
+  let remoteNodeEngine = null;
   const remotePkgRes = run("git", ["show", "@{u}:package.json"], { cwd: ROOT });
   if (remotePkgRes.status === 0) {
     try {
       const parsed = JSON.parse(remotePkgRes.stdout.replace(/^\uFEFF/, ""));
       if (typeof parsed?.version === "string" && parsed.version.trim()) newVersion = parsed.version.trim();
+      if (typeof parsed?.engines?.node === "string" && parsed.engines.node.trim()) {
+        remoteNodeEngine = parsed.engines.node.trim();
+      }
     } catch {}
+  }
+
+  // Pre-update safety checks (before asking to apply or modifying any files).
+  if (remoteNodeEngine && !nodeSatisfiesEngine(process.versions.node, remoteNodeEngine)) {
+    bad(`Update ${bridgeVersion} → ${newVersion} requires Node.js ${remoteNodeEngine}, but you are running Node ${process.versions.node}.`);
+    info(`Install Node.js ${remoteNodeEngine} from https://nodejs.org (or your package manager / nvm), then run \`node setup.mjs --update\` again.`);
+    info("No files were changed.");
+    exitWith(1);
+  }
+
+  const wsInfo = resolveWorkspaceInfo();
+  const runningTasks = findRunningTasks(wsInfo.workDir, wsInfo.defaultMinutes);
+  if (runningTasks.length) {
+    if (flags.has("--force")) {
+      warn(`Ignoring ${runningTasks.length} running task(s) because of --force: ${runningTasks.map((t) => t.task_id).join(", ")}.`);
+    } else {
+      bad("Cannot update while Gemini task(s) are running (changing bridge files would trigger an integrity alert):");
+      for (const t of runningTasks) {
+        const where = t.project ? `project ${t.project}` : "work/";
+        info(`  - ${t.task_id} (${where}, running for ${Math.max(0, t.elapsedMin).toFixed(1)} min, limit ${t.limit} min)`);
+      }
+      info("Wait for them to finish, or re-run with `--force` to update anyway.");
+      info("No files were changed.");
+      exitWith(1);
+    }
+  }
+
+  const incomingDiffRes = run("git", ["diff", "--name-only", "HEAD", "@{u}"], { cwd: ROOT });
+  const incomingFiles =
+    incomingDiffRes.status === 0 ? incomingDiffRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+  if (incomingFiles.includes("package-lock.json")) {
+    const procCheck = findRunningBridgeProcesses(ROOT);
+    if (!procCheck.ok) {
+      warn(`Could not check whether bridge processes from this folder are running (${procCheck.reason}); continuing anyway.`);
+    } else if (procCheck.processes.length) {
+      bad("Cannot update right now: package-lock.json changed and the bridge is running from this folder (Claude Desktop is open):");
+      for (const p of procCheck.processes) {
+        info(`  - PID ${p.pid || "?"}: ${p.commandLine.slice(0, 140)}`);
+      }
+      info("Quit Claude Desktop completely (also from the system tray / menu bar), then run `node setup.mjs --update` again.");
+      info("No files were changed.");
+      exitWith(1);
+    }
   }
 
   info(`Update available: ${bridgeVersion} → ${newVersion} (${behind} new commit${behind === 1 ? "" : "s"} from ${upstream})`);
@@ -546,9 +986,10 @@ async function runUpdate(bridgeVersion) {
   // 4. Dependencies & external workspace notice
   const diffRes = run("git", ["diff", "--name-only", localSha, "HEAD"], { cwd: ROOT });
   const changedFiles = diffRes.status === 0 ? diffRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+  const lockChanged = changedFiles.includes("package-lock.json");
 
   title("Dependencies");
-  if (changedFiles.includes("package-lock.json")) {
+  if (lockChanged) {
     if (flags.has("--no-install")) {
       warn("package-lock.json changed: `npm ci` is needed to update dependencies (skipped because of --no-install).");
     } else {
@@ -565,6 +1006,7 @@ async function runUpdate(bridgeVersion) {
         } else {
           bad("npm ci failed. Check your connection or proxy, then run `npm ci` again.");
         }
+        await offerRollback({ localSha, bridgeVersion, lockChanged });
         exitWith(1);
       }
       good("Dependencies updated in node_modules/.");
@@ -590,12 +1032,16 @@ async function runUpdate(bridgeVersion) {
   else {
     const r = run(process.execPath, [path.join(ROOT, "tools", "selftest.mjs")], { cwd: ROOT, stdio: "inherit" });
     testOk = r.status === 0;
-    if (!testOk) bad("The self-test failed: see the messages above.");
+    if (!testOk) {
+      bad("The self-test failed: see the messages above.");
+      await offerRollback({ localSha, bridgeVersion, lockChanged });
+      exitWith(1);
+    }
   }
 
   console.log("\n\x1b[1mNext steps\x1b[0m");
   info("Quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the new version.");
-  exitWith(testOk ? 0 : 1);
+  exitWith(0);
 }
 
 const BRIDGE_VERSION = readPackageVersion();
@@ -633,12 +1079,19 @@ if (!gitVersion) {
 }
 if (gitVersion) good(gitVersion);
 if (gitVersion && run("git", ["rev-parse", "--is-inside-work-tree"], { cwd: ROOT }).status !== 0) {
-  warn("This folder is not a git repository (e.g. it was downloaded as a ZIP): without one the bridge cannot measure");
-  info("which files Gemini changed in its workspace.");
-  if (await confirm("Create one here with `git init`?", true)) {
-    const r = run("git", ["init", "-q", "-b", "main"], { cwd: ROOT });
-    if (r.status === 0) good("git repository created (no commits needed: the bridge only compares `git status`).");
-    else warn(`git init failed: ${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}`);
+  const pkgInfo = readPackageInfo(ROOT);
+  if (!fs.existsSync(path.join(ROOT, ".git")) && pkgInfo?.repositoryUrl && parseSemver(BRIDGE_VERSION)) {
+    warn("This folder is not a git repository (e.g. it was downloaded as a ZIP): without one the bridge cannot measure");
+    info("which files Gemini changed or update automatically with `node setup.mjs --update`.");
+    await convertZipToGitRepo(BRIDGE_VERSION);
+  } else {
+    warn("This folder is not a git repository (e.g. it was downloaded as a ZIP): without one the bridge cannot measure");
+    info("which files Gemini changed in its workspace.");
+    if (await confirm("Create one here with `git init`?", true)) {
+      const r = run("git", ["init", "-q", "-b", "main"], { cwd: ROOT });
+      if (r.status === 0) good("git repository created (no commits needed: the bridge only compares `git status`).");
+      else warn(`git init failed: ${(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}`);
+    }
   }
 }
 

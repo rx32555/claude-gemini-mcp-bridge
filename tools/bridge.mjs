@@ -37,7 +37,7 @@ import {
 } from "./outcome.mjs";
 import { checkTaskForDelegation, resolveProject as resolveProjectShared } from "./check-board.mjs";
 import { parseLivePort, startLiveServer } from "./live-server.mjs";
-import { checkForUpdate, formatUpdateNotice } from "./update-check.mjs";
+import { checkForUpdate, formatUpdateInstructions, formatUpdateNotice, readCachedUpdate } from "./update-check.mjs";
 
 const MODE = process.argv[2];
 const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
@@ -724,7 +724,7 @@ const updateCheckAbort = new AbortController();
 function startUpdateCheck() {
   checkForUpdate({ root: ROOT, signal: updateCheckAbort.signal })
     .then((res) => {
-      if (res?.newer) availableUpdate = res;
+      if (res) availableUpdate = res.newer ? res : null;
     })
     .catch(() => {});
 }
@@ -1617,7 +1617,14 @@ if (MODE !== "gemini" && MODE !== "claude") {
   process.exit(2);
 }
 fs.mkdirSync(LOGS, { recursive: true });
-const server = new McpServer({ name: `bridge-${MODE}`, version: BRIDGE_VERSION });
+const cachedUpdate = MODE === "gemini" ? readCachedUpdate({ root: ROOT }) : null;
+if (cachedUpdate?.newer) availableUpdate = cachedUpdate;
+const serverInstructions =
+  MODE === "gemini" && cachedUpdate?.newer ? formatUpdateInstructions(cachedUpdate, ROOT) : undefined;
+const server = new McpServer(
+  { name: `bridge-${MODE}`, version: BRIDGE_VERSION },
+  serverInstructions ? { instructions: serverInstructions } : undefined
+);
 if (MODE === "gemini") {
   registerGemini(server);
   startUpdateCheck();

@@ -162,7 +162,7 @@ optional):
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_LIVE_VIEW` | `1` (on) | `1` starts a local `127.0.0.1` HTTP/SSE live view server on first delegation and adds `Live view: http://127.0.0.1:<port>/T-NNNN` to `gemini_delegate_task` (and while running in `gemini_status` / `gemini_wait`); `0` disables it |
 | `BRIDGE_LIVE_PORT` | auto (OS-chosen free port) | Fixed port on `127.0.0.1` for the live view server; leave empty when running multiple Claude Desktop instances so each process gets its own free port |
-| `BRIDGE_UPDATE_CHECK` | `1` (on) | `1` checks for newer bridge releases in the background once every 24 h (cached in `~/.claude-gemini-bridge/update-check.json`) and adds an `Update available:` line to `gemini_delegate_task` and `gemini_status`; `0` disables update checks completely (no network) |
+| `BRIDGE_UPDATE_CHECK` | `1` (on) | `1` checks for newer bridge releases in the background once every 24 h (cached in `~/.claude-gemini-bridge/update-check.json`), surfaces cached updates in the `gemini` MCP server's startup `instructions`, and adds an `Update available:` line to `gemini_delegate_task` and `gemini_status`; `0` disables update checks completely (no network, no startup notice) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
@@ -200,24 +200,41 @@ To bring in a new release from git without losing your settings:
 
 The launchers pass any extra arguments on to `node setup.mjs --update`.
 
-It fetches `origin`, shows the version change and the new sections of [`CHANGELOG.md`](CHANGELOG.md), asks for
-confirmation, fast-forwards cleanly (refusing if tracked files have uncommitted changes or local commits diverged), runs
-`npm ci` only when `package-lock.json` changed, and finishes with `tools/selftest.mjs`.
+It fetches `origin`, runs safety checks before modifying anything, shows the version change and the new sections of
+[`CHANGELOG.md`](CHANGELOG.md), asks for confirmation, fast-forwards cleanly, runs `npm ci` only when `package-lock.json`
+changed, and finishes with `tools/selftest.mjs`.
 
-- **Automatic update notice (once a day)**: when the `gemini` MCP server starts, it checks for newer `vX.Y.Z` release tags
-  in the background without slowing down startup or tools (cached for 24 h per installation in
-  `~/.claude-gemini-bridge/update-check.json`). If a newer release exists, `gemini_delegate_task` and `gemini_status`
-  append an `Update available:` line with the exact update command (and `setup.mjs` also checks at the end of a normal
-  run). Set `BRIDGE_UPDATE_CHECK=0` to disable update checks completely.
+- **What it checks before changing any files** (if any check fails, nothing is touched):
+  - **Clean tracked files and fast-forward**: refuses if tracked files have uncommitted changes or local commits diverged.
+  - **Required Node.js version**: reads `engines.node` from the incoming `package.json` and stops with upgrade instructions
+    if your current Node.js is too old for the new release.
+  - **Running tasks**: checks the workspace's `board/logs/*.state.json` for tasks still `running` within their time limit
+    (so updating bridge files does not trigger an integrity alert) and lists them; pass `--force` to bypass this check.
+  - **Open Claude Desktop / bridge processes**: when `package-lock.json` is about to change, checks whether a `node`
+    process is running `tools/bridge.mjs` from **this folder** (using `Get-CimInstance Win32_Process` on Windows, `ps`
+    elsewhere) and stops, asking you to quit Claude Desktop completely (also from the tray / menu bar) so `npm ci` does
+    not fail with `EBUSY`/`EPERM`. If process inspection is unavailable, it warns and continues.
+- **Automatic rollback**: if `npm ci` or `tools/selftest.mjs` fails after fast-forwarding, `--update` offers (yes by
+  default) to roll back with `git reset --hard <previous commit>` (safe: tracked files were clean and ignored config /
+  workspace files are untouched) and re-runs `npm ci` if `package-lock.json` had changed. If declined or if rollback
+  cannot complete, it prints the exact manual command.
+- **Automatic update notice (on connect + once a day)**: when the `gemini` MCP server starts, it synchronously reads the
+  24 h cache (`~/.claude-gemini-bridge/update-check.json`, no network) and, if a newer release is cached, includes it in
+  the MCP server's `instructions` so Claude asks you right away whether to apply it. It also refreshes the check for
+  newer `vX.Y.Z` release tags in the background without slowing down startup or tools, appending an `Update available:`
+  line to `gemini_delegate_task` and `gemini_status` (and `setup.mjs` checks at the end of a normal run). Set
+  `BRIDGE_UPDATE_CHECK=0` to disable update checks completely.
 - **What it preserves**: it never runs the install prompts and never touches `config/mcp-servers.json`,
   `config/claude-desktop.snippet.json`, `config/projects.json`, `.agents/mcp_config.json`, or your workspace (`work/` or
   `BRIDGE_WORK_DIR`). If you use a separate `BRIDGE_WORK_DIR` and `work/PROTOCOL.md` or `work/board/templates/` changed,
   it lists which files to review.
 - **After updating**: quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the
-  new version. On Windows, if `npm ci` fails with `EBUSY`/`EPERM` because Claude Desktop has files in `node_modules`
-  open, close Claude Desktop completely and run `npm ci` / `--update` again.
-- **Downloaded as a ZIP (no git)**: `--update` prints the manual steps (using the repository URL from `package.json`) to
-  replace the repository files while keeping your `config/` files and workspace.
+  new version.
+- **Downloaded as a ZIP (no `.git`)**: both `--update` and the normal `setup.mjs` wizard offer to convert the folder into
+  an updatable git copy (`git init`, `origin` from `package.json`'s `repository`, `git fetch --tags origin`,
+  `git reset --mixed v<installed version>`, and — only if tracked files match that tag cleanly — `main` tracking
+  `origin/main`, then continuing the normal update). If the tag does not exist or tracked files were modified, it removes
+  only the `.git` folder it just created and prints manual update steps.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
 
@@ -237,7 +254,7 @@ The setup installs the rest when it is missing, **asking first** and always with
 | Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 and 1.5.31 |
 | Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
 
-Setup options: `--update` (fetch and fast-forward to a new release without touching config), `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
+Setup options: `--update` (fetch and fast-forward to a new release without touching config), `--force` (with `--update`, ignore running workspace tasks), `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
 default at once, without waiting; it does not sign you in), `--interactive` (ask even if the input is not a terminal), `--no-tools` (only detect
 git, agy and claude, never install them), `--no-install` (skip npm), `--no-desktop`, `--no-claude-code`, `--no-sample`,
 `--no-test`.
