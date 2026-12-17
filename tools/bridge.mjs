@@ -133,6 +133,27 @@ function taskProject(task_id, projectParam) {
   return proj;
 }
 
+// Reasoning effort. agy names each level as a model of its own (gemini-4-neon-low … -xhigh; `agy models` lists them),
+// so the bridge only swaps the level at the end of AGY_MODEL and keeps passing --model: no other flag. A level the
+// family lacks (e.g. carbon has no xhigh) makes agy fail at once with the list of models, without spending quota.
+const EFFORTS = ["low", "medium", "high", "xhigh"];
+
+// effort (from the call or the task's `effort:`; empty = AGY_MODEL as is) -> { model, effort } or { error }.
+function modelFor(effort) {
+  const base = process.env.AGY_MODEL || "";
+  const e = (effort ?? "").trim().toLowerCase();
+  if (!e) return { model: base || null, effort: null };
+  if (!EFFORTS.includes(e)) return { error: `Invalid effort: "${effort}". Use one of: ${EFFORTS.join(", ")}.` };
+  const m = base.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
+  if (!m)
+    return {
+      error:
+        `An effort level needs AGY_MODEL set to a model whose name ends in its level (e.g. gemini-4-neon-high; see \`agy models\`). ` +
+        `AGY_MODEL is ${base ? `"${base}"` : "not set"}. Delegate without effort, or set AGY_MODEL in the MCP config.`,
+    };
+  return { model: `${m[1]}-${e}`, effort: e };
+}
+
 // ------------------------------------------------ per-project environment (config/projects.json)
 // Variables, PATH folders and time limit each project needs (e.g. a specific Python). Read on every delegation, so a
 // change does not need a restart. Gemini cannot edit it (config/ is part of the integrity fingerprint).
@@ -358,14 +379,14 @@ function summarize(r, textField) {
 }
 
 // ---------------------------------------------------------------- gemini mode
-function agyArgs(prompt, mode, minutes = AGY_MINUTES, skipPermissions = false, format = "json") {
+function agyArgs(prompt, mode, minutes = AGY_MINUTES, skipPermissions = false, format = "json", model = process.env.AGY_MODEL) {
   // --disable-slash-commands is not used: in agy 1.5.30 it overrides --mode. Instead, no prompt starts with "/".
   const safe = prompt.trimStart().startsWith("/") ? `User text: ${prompt}` : prompt;
   const a = ["-p", safe, "--output-format", format, "--print-timeout", `${minutes}m`];
   if (mode) a.push("--mode", mode);
   if (skipPermissions) a.push("--dangerously-skip-permissions");
   if (process.env.AGY_SANDBOX === "1") a.push("--sandbox");
-  if (process.env.AGY_MODEL) a.push("--model", process.env.AGY_MODEL);
+  if (model) a.push("--model", model);
   return a;
 }
 
@@ -607,6 +628,17 @@ function fileLines(a) {
   return l;
 }
 
+// Model and tokens of a run, from its state (wait.mjs prints the same): what each effort level costs.
+function usageLine(d) {
+  const u = d.usage;
+  const n = (x) => Number(x ?? 0).toLocaleString("en-US");
+  if (!d.model && !u) return "";
+  return (
+    `   model: ${d.model ?? "agy's default"}` +
+    (u ? ` · tokens: input ${n(u.input_tokens)}, output ${n(u.output_tokens)} (thinking ${n(u.thinking_tokens)}), cache read ${n(u.cache_read_tokens)}` : "")
+  );
+}
+
 // Is the result from this round? Gemini writes the result and agy keeps closing its reply for 30-60 s; in round 2 the
 // file already existed from round 1.
 function resultIsFresh(task_id, started) {
@@ -688,20 +720,29 @@ function registerGemini(server) {
       description:
         "Launches Gemini (Antigravity CLI, `agy -p`) in the background to execute board/tasks/<task_id>.md. Returns at once. " +
         "Gemini writes its report to board/results/<task_id>.md. Check progress with gemini_status, or wait with tools/wait.mjs. " +
-        "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/.",
+        "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/. " +
+        "Reasoning effort: the task header's `effort:` or this call's `effort` (low, medium, high, xhigh); empty = the configured model.",
       inputSchema: {
         task_id: z.string().describe("Task id, e.g. T-0001"),
         note: z.string().optional().describe("Extra instruction for this round (optional)"),
         project: z.string().optional().describe("Optional, as a check: must match the `project:` in the task header"),
+        effort: z
+          .string()
+          .optional()
+          .describe("Optional reasoning effort for this round (low, medium, high, xhigh); overrides the task header's `effort:`"),
       },
     },
-    async ({ task_id, note, project }) => {
+    async ({ task_id, note, project, effort }) => {
       const g = depthGuard();
       if (g) return g;
       const invalid = validateTask(task_id);
       if (invalid) return fail(invalid);
       const proj = taskProject(task_id, project);
       if (proj.error) return fail(proj.error);
+      const effortSource = effort?.trim() ? "this call" : "the task header";
+      const chosen = modelFor(effort?.trim() ? effort : header(boardPath("tasks", `${task_id}.md`)).effort);
+      if (chosen.error) return fail(`${task_id}: ${chosen.error} (effort from ${effortSource})`);
+      const model = chosen.model;
       if (jobs.get(task_id)?.status === "running") return fail(`Gemini is already working on ${task_id}.`);
       const busy = projectBusy(proj.name, task_id);
       if (busy) return fail(busy);
@@ -717,8 +758,8 @@ function registerGemini(server) {
       const started = new Date().toISOString();
       const projectName = proj.name ?? null;
       const round = startingRound(task_id);
-      jobs.set(task_id, { started, status: "running", project: projectName, round, minutes: limit });
-      saveState(task_id, { started, status: "running", project: projectName, round, minutes: limit });
+      jobs.set(task_id, { started, status: "running", project: projectName, round, minutes: limit, model });
+      saveState(task_id, { started, status: "running", project: projectName, round, minutes: limit, model });
       // Before the git snapshot: what the bridge writes to board/rounds/ must not count as a change by Gemini.
       let saved = null;
       let roundError = null;
@@ -733,12 +774,12 @@ function registerGemini(server) {
       try {
         fs.writeFileSync(
           live,
-          `Gemini · ${task_id} · round ${round} · ${projectName ?? "work/"} · started ${new Date(started).toLocaleString(undefined, { hour12: false })}\n` +
+          `Gemini · ${task_id} · round ${round} · ${projectName ?? "work/"} · ${model ?? "agy's default model"} · started ${new Date(started).toLocaleString(undefined, { hour12: false })}\n` +
             (environment.summary.length ? `environment: ${environment.summary.join("; ")}\n` : ""),
           "utf8"
         );
       } catch {}
-      run(AGY, agyArgs(executorPrompt(task_id, note, proj, round, environment.summary), AGY_MODE, limit, AGY_SKIP_PERMISSIONS, "stream-json"), {
+      run(AGY, agyArgs(executorPrompt(task_id, note, proj, round, environment.summary), AGY_MODE, limit, AGY_SKIP_PERMISSIONS, "stream-json", model), {
         minutes: limit,
         label: `${task_id}-gemini`,
         cwd: proj.dir,
@@ -752,11 +793,13 @@ function registerGemini(server) {
           project: projectName,
           round,
           minutes: limit,
+          model,
           environment: environment.summary,
           ended: new Date().toISOString(),
           status,
           exit_code: r.code,
           agy_status: j?.status ?? null,
+          usage: j?.usage ?? null,
           log: r.log ? path.relative(WORK, r.log) : null,
           response: truncate(j?.response ?? j?.error ?? r.stderr, 3000),
           integrity: compareFingerprints(fpBefore, fingerprint(proj.dir)),
@@ -781,7 +824,7 @@ function registerGemini(server) {
       });
       return ok(
         `Gemini started ${task_id}, round ${round} (${started}) in ${proj.name ? `project ${proj.name} (${proj.dir})` : "work/"}. ` +
-          `Model: ${process.env.AGY_MODEL || "agy's default"}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
+          `Model: ${model || "agy's default"}${chosen.effort ? ` (effort ${chosen.effort}, from ${effortSource})` : ""}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
           `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}.\n` +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
@@ -835,6 +878,7 @@ function registerGemini(server) {
         return [
           `${id}: ${statusText}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : ""} · started ${d.started}${d.ended ? ` · ended ${d.ended}` : ""} · result on board: ${result}`,
           d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
+          usageLine(d),
           ...fileLines(d.files),
           progress,
           d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",
@@ -858,13 +902,16 @@ function registerGemini(server) {
       inputSchema: {
         question: z.string(),
         project: z.string().optional().describe("Sibling folder where Gemini runs (empty = work/)"),
+        effort: z.string().optional().describe("Optional reasoning effort (low, medium, high, xhigh); empty = the configured model"),
       },
     },
-    async ({ question, project }) => {
+    async ({ question, project, effort }) => {
       const g = depthGuard();
       if (g) return g;
       const proj = resolveProject(project);
       if (proj.error) return fail(proj.error);
+      const chosen = modelFor(effort);
+      if (chosen.error) return fail(chosen.error);
       // In plan mode (agy 1.5.30) commands and reading outside the working folder are denied, and a single denied
       // attempt leaves the whole reply empty: Gemini is asked to read only inside the folder.
       const readOnly =
@@ -875,7 +922,7 @@ function registerGemini(server) {
         ? `You are in the folder of project ${proj.name}, read-only. Its rules and context may be in CLAUDE.md or AGENTS.md. ` +
           `${readOnly} Answer in the language of the question.\n\nQuestion: ${question}`
         : `${readOnly} Answer in the language of the question.\n\nQuestion: ${question}`;
-      const r = await run(AGY, agyArgs(prompt, "plan", 5), { minutes: 6, label: "ask-gemini", cwd: proj.dir });
+      const r = await run(AGY, agyArgs(prompt, "plan", 5, false, "json", chosen.model), { minutes: 6, label: "ask-gemini", cwd: proj.dir });
       const j = tryJSON(r.stdout);
       if (j && !String(j.response ?? "").trim() && j.denied_actions?.length) {
         const actions = [...new Set(j.denied_actions.map((a) => a.display_name || a.action))].join(", ");

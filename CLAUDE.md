@@ -25,6 +25,23 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
    `work/board/rounds/`. At most 3 rounds, then ask the user.
 6. Versioning is yours: Gemini never commits.
 
+### Reasoning effort
+
+Set `effort:` in every task header (or `effort` in `gemini_delegate_task` for one round): `low`, `medium`, `high` or
+`xhigh`. The bridge swaps the level at the end of `AGY_MODEL` (`gemini-4-neon-xhigh` → `gemini-4-neon-medium`). Each
+level costs much more than the one below: on the same small problem Gemini used 0.5k / 1.2k / 2.5k / 23k thinking tokens
+from low to xhigh, and xhigh took 9 times as long as high, all with the right answer.
+
+- `medium`: fully specified, mechanical work: docs, renames, config, following a pattern already in the code, a fix whose
+  exact change the task spells out.
+- `high` (the usual choice): ordinary features and bug fixes with tests, changes across a few files.
+- `xhigh`: hard debugging, subtle logic (money, dates, concurrency, parsing), design left to Gemini, or a round that
+  failed for lack of reasoning at a lower level (not because the task was vague: fix the task instead).
+- `low`: trivial checks only.
+
+`gemini_status` and `wait.mjs` show the model and the tokens each run used. A level the model family lacks (Carbon has
+no `xhigh`) makes agy fail at once without spending quota.
+
 ### Other projects
 
 A task with `project: <sibling folder>` makes Gemini work in that folder (next to the bridge, or under

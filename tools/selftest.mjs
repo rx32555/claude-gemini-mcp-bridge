@@ -51,6 +51,9 @@ for (const [name, tools] of Object.entries(expected)) {
       const r = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "X-1" } });
       if (r.isError && /Invalid task_id/.test(r.content[0].text)) good("gemini_delegate_task rejects an invalid task id");
       else bad(`gemini_delegate_task did not reject an invalid id: ${r.content[0]?.text}`);
+      const e = await client.callTool({ name: "gemini_ask", arguments: { question: "-", effort: "turbo" } });
+      if (e.isError && /Invalid effort/.test(e.content[0].text)) good("gemini_ask rejects an invalid effort level");
+      else bad(`gemini_ask did not reject an invalid effort: ${e.content[0]?.text}`);
       const s = await client.callTool({ name: "gemini_status", arguments: {} });
       good(`gemini_status answers (${s.content[0].text.split(/\r?\n/)[0].slice(0, 60)})`);
     }

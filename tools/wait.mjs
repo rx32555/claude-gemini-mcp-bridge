@@ -82,6 +82,14 @@ while (true) {
 const lines = [];
 const took = d.ended ? ` in ${((Date.parse(d.ended) - Date.parse(d.started)) / 60000).toFixed(1)} min` : "";
 lines.push(`${id}: ${d.status}${took}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : " · work/"} · agy status: ${d.agy_status ?? "—"}`);
+if (d.model || d.usage) {
+  const u = d.usage;
+  const n = (x) => Number(x ?? 0).toLocaleString("en-US");
+  lines.push(
+    `   model: ${d.model ?? "agy's default"}` +
+      (u ? ` · tokens: input ${n(u.input_tokens)}, output ${n(u.output_tokens)} (thinking ${n(u.thinking_tokens)}), cache read ${n(u.cache_read_tokens)}` : "")
+  );
+}
 
 let resultOk = false;
 if (!fs.existsSync(resultFile)) lines.push(`   result: there is NO board/results/${id}.md`);

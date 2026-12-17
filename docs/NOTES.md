@@ -7,11 +7,24 @@ Things learned while building and using the bridge. Versions matter: these were 
 
 - Delegated tasks: `agy -p "<prompt>" --output-format stream-json --print-timeout <N>m --mode <AGY_MODE>`, plus
   `--dangerously-skip-permissions` if `AGY_SKIP_PERMISSIONS=1`, `--sandbox` if `AGY_SANDBOX=1` and `--model <AGY_MODEL>`
-  if set. No shell is involved (`spawn` with an argument list).
+  if set (with its trailing level swapped when the task sets `effort:`). No shell is involved (`spawn` with an argument
+  list).
 - Questions (`gemini_ask`): `--mode plan` and `--output-format json`, 5-minute limit.
 - `stream-json` events are turned into the live file (`work/board/logs/T-NNNN.live.txt`) as they arrive; the full output
   is saved as JSON in `work/board/logs/`.
 - The bridge never reads or touches agy's credentials: agy signs in on its own.
+
+## Reasoning effort (agy 1.5.31)
+
+- `agy models` lists each model once per level (`gemini-4-neon-low|medium|high|xhigh`, Carbon without `xhigh`,
+  Hydrogen with it). The level in the name **is** the effort: an unknown name fails at once with
+  `invalid model selection (--model "…" --effort "")` and the list of models, `status: ERROR`, no tokens used, and no
+  silent fallback to another model.
+- agy also has `--effort none|low|medium|high|xhigh|max`. The bridge does not use it: the model name already carries
+  the level, and the bridge sticks to the flags it already used (`--model`).
+- Measured on one small reasoning question (`--mode plan`, all four answered correctly): thinking tokens 535 / 1,155 /
+  2,475 / 23,478 and 8 / 12 / 22 / 191 s for low / medium / high / xhigh. The final `result` event (`json` and
+  `stream-json`) carries `usage` (input, output, thinking, cache read); the bridge stores it in the task's state.
 
 ## agy 1.5.30 quirks
 
@@ -48,6 +61,11 @@ Things learned while building and using the bridge. Versions matter: these were 
   read from a file.
 - Terminal tabs of some apps do not accept non-ASCII characters in a command: if the bridge lives under a path with
   accents, use a short path (`subst`, a junction) for `watch.mjs`.
+
+- **`chcp` swallows redirected input**: in a batch file run with `< answers.txt`, a `chcp` (also inside `for /f`) leaves
+  the next `set /p` empty, and so does `set /p` while code page 65001 is active. `gemini-account.cmd` gives `chcp`
+  `<nul` and switches to UTF-8 only while it loads its messages. agy, run from a batch file, also reads that input:
+  give it `<nul` when it needs none.
 
 ## Sync folders (Dropbox, OneDrive…)
 

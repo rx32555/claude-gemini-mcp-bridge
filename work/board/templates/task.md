@@ -8,6 +8,7 @@ reviewer: claude
 depends_on: []
 project:               # sibling folder name (e.g. my-app); empty = work/
 do_not_touch:          # comma-separated paths Gemini must not edit: the ones Claude is changing in parallel
+effort:                # Gemini's reasoning: low, medium, high or xhigh; empty = the configured model (AGY_MODEL)
 ---
 
 ## Goal

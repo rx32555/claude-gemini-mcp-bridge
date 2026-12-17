@@ -72,6 +72,16 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/board.mjs` | Table with the status of every task. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test (`npm test`): syntax, servers start, validation. Never calls agy or claude. |
+| `gemini-account.cmd` | Windows menu to sign in, sign out or switch the Google account `agy` uses (and so the bridge), and to see the current account and remaining quota. English, or Spanish on a Spanish-region Windows (`BRIDGE_LANG=en\|es` forces one). Elsewhere: `agy login`, `agy logout`, `agy login --status`, `agy usage`. |
+
+### Reasoning effort per task
+
+`agy` offers each Gemini model at several reasoning levels, as separate model names (`agy models`:
+`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`). Put `effort: medium` (or `low`, `high`, `xhigh`) in a task header,
+or pass `effort` to `gemini_delegate_task` / `gemini_ask`, and the bridge swaps the level at the end of `AGY_MODEL` for
+that run; without it, `AGY_MODEL` is used as is. It is still just `--model`: no other flag. Higher levels cost a lot more
+quota and time (see the guidance in [`CLAUDE.md`](CLAUDE.md)); `gemini_status` and `tools/wait.mjs` show the model and
+the tokens each run used.
 
 ### Safety features
 
@@ -96,7 +106,7 @@ optional):
 | `AGY_PATH` | auto-detected | Path to `agy` |
 | `AGY_MODE` | `accept-edits` | `accept-edits`, `auto` or `plan` |
 | `AGY_MINUTES` | `20` | Time limit per task |
-| `AGY_MODEL` | agy's default | Model passed with `--model` |
+| `AGY_MODEL` | agy's default | Model passed with `--model`. To let tasks choose their reasoning effort, use one whose name ends in its level (e.g. `gemini-4-neon-high`) |
 | `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
@@ -138,7 +148,7 @@ The setup installs the rest when it is missing, **asking first** and always with
 | Node.js 20+ | Runs the bridge | `setup.cmd`: `winget install OpenJS.NodeJS.LTS`, or, without winget (e.g. Windows Sandbox), the LTS MSI straight from nodejs.org, SHA-256 verified (`tools/install-windows.ps1`); `setup.sh`: `brew install node` on macOS, otherwise it tells you how |
 | npm packages | MCP SDK, filesystem server, zod (versions pinned in `package-lock.json`) | `npm ci` |
 | git | Measures which files Gemini changed (optional, recommended) | Windows: `winget install Git.Git`, or, without winget, the latest Git for Windows release from GitHub, SHA-256 verified; macOS: `brew install git` or `xcode-select --install`; Linux: your package manager. If the folder is not a git repository (e.g. downloaded as a ZIP), it offers `git init` |
-| Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 |
+| Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 and 1.5.31 |
 | Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
 
 Setup options: `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
