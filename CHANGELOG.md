@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-18
+
 ### Changed
 - `gemini_status` without `task_id` now returns a compact one-line summary per task (running tasks first with elapsed minutes, then newest by start time, capped at 15 most recent with `… and N older runs (pass task_id for details)`, plus the bridge version and update notice) instead of concatenating full run details and `agy` replies; passing `task_id` keeps the full detailed report unchanged.
 
@@ -103,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...v1.2.0
