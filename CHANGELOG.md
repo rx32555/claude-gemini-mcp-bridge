@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer runs on Node 20, which also reached end of life in April 2026. `package.json`, the setup launchers and
   wizard, and the docs say so; CI tests Node 22 and 24.
 - CI uses `actions/checkout@v5` and `actions/setup-node@v5` (the v4 actions run on the deprecated Node 20 runtime).
+- CI runs on pushes to `main` and on pull requests, not on tags (a tag's code was already tested on `main`).
 
 ### Fixed
 - `tools/worktree.mjs merge` failed with "Committer identity unknown" on machines (and CI runners) without a git identity: `git merge --squash` now gets the same fallback identity as the worktree commit.

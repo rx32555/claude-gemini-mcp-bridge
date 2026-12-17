@@ -1,7 +1,10 @@
 name: Tests
 
 on:
+  # Branch pushes and pull requests only: a tag points at code that was already tested on main, and an old tag
+  # (e.g. one created before a CI fix) would only add a red run.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
