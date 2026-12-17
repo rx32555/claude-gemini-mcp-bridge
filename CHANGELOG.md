@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Live terminal screenshot (`docs/assets/watch.svg`) embedded in `README.md` with its zero-dependency generator script (`docs/assets/render-watch-svg.mjs`) rendering `docs/assets/watch-sample.txt`.
+- `CONTRIBUTING.md` covering local setup, offline test suites (`npm test`), project rules, contribution workflow, and release steps.
+- `SECURITY.md` with private vulnerability reporting instructions, scope, and credential-handling guidance.
+- GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
+
 ## [1.1.0] - 2026-12-17
 
 ### Added
@@ -35,5 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/releases/tag/v1.0.0

@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest a new feature or improvement for claude-gemini-mcp-bridge
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement! Note that this project keeps dependencies minimal and only uses
+        documented `agy` CLI flags in headless mode (`agy -p`) — see `README.md` ("Using `agy` correctly").
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow gap or problem you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you would like this to work (flags, config variables, CLI commands, or MCP tool behavior).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else relevant (OS, MCP client, cross-platform considerations).
+    validations:
+      required: false

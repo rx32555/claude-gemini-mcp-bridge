@@ -1,0 +1,78 @@
+name: Bug report
+description: Report a bug or unexpected behavior in claude-gemini-mcp-bridge
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please fill in the details below so we can reproduce it.
+        **Do not paste OAuth tokens, API keys, passwords, email addresses, or personal file paths.**
+
+  - type: input
+    id: bridge-version
+    attributes:
+      label: Bridge version
+      description: Shown in `gemini_status`, `bridge.mjs` stderr, or `package.json` (e.g., `bridge 1.1.0`).
+      placeholder: bridge 1.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: Output of `node -v`.
+      placeholder: v22.11.0
+    validations:
+      required: true
+
+  - type: input
+    id: agy-version
+    attributes:
+      label: agy version
+      description: Output of `agy --version` (or "not installed" if the issue happens during setup).
+      placeholder: 1.5.31
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. Create a task with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Output from wait.mjs or gemini_status
+      description: >
+        Paste the relevant output from `node tools/wait.mjs T-NNNN` or `gemini_status`.
+        **Warning:** strip personal paths, usernames, email addresses, and tokens before posting.
+      render: text
+    validations:
+      required: false

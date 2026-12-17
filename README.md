@@ -11,6 +11,10 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
                          (all through work/board/: tasks, results, reviews)
 ```
 
+![Live terminal view of node tools/watch.mjs T-0001 showing Gemini narrating steps, calling tools with durations, and finishing with result status, integrity check, and file count](docs/assets/watch.svg)
+
+*Live view (`node tools/watch.mjs T-0001`): Gemini narrates what it is about to do (`💬`), each tool call and its duration appear as they run, and the final `■ END` line reports the result status, integrity check, and file count.*
+
 > **Is this allowed by Google?** The bridge only runs the **official, unmodified `agy` CLI in headless mode
 > (`agy -p`)**, called as a subagent from another agent, which is exactly what Google's Antigravity terms and FAQ list
 > as permitted. It never reads or reuses your Antigravity credentials, never modifies or proxies the runtime, and uses
