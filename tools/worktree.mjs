@@ -36,6 +36,15 @@ function git(dir, args, env = process.env) {
   return r.status === 0 ? r.stdout : null;
 }
 
+// `-c user.name=… -c user.email=…` for whatever identity git lacks in `dir` (none on a fresh machine or a CI runner);
+// empty when the user has their own, which is then used as is.
+function fallbackIdentity(dir) {
+  const args = [];
+  if (!git(dir, ["config", "--get", "user.name"])?.trim()) args.push("-c", "user.name=Gemini Bridge");
+  if (!git(dir, ["config", "--get", "user.email"])?.trim()) args.push("-c", "user.email=gemini-bridge@local");
+  return args;
+}
+
 function realPath(p) {
   try {
     return fs.realpathSync.native(p);
@@ -406,13 +415,7 @@ if (action === "merge") {
   }
   const hasStaged = gitRun(worktreeDir, ["diff", "--cached", "--quiet"]).status === 1;
   if (hasStaged) {
-    const commitArgs = ["-c", "commit.gpgsign=false"];
-    if (!git(worktreeDir, ["config", "--get", "user.name"])?.trim()) {
-      commitArgs.push("-c", "user.name=Gemini Bridge");
-    }
-    if (!git(worktreeDir, ["config", "--get", "user.email"])?.trim()) {
-      commitArgs.push("-c", "user.email=gemini-bridge@local");
-    }
+    const commitArgs = ["-c", "commit.gpgsign=false", ...fallbackIdentity(worktreeDir)];
     commitArgs.push("commit", "-m", `${taskId}: changes by Gemini, to review`);
     const commitRes = gitRun(worktreeDir, commitArgs);
     if (commitRes.status !== 0) {
@@ -426,7 +429,8 @@ if (action === "merge") {
   }
 
   // Step 3: squash-merge bridge/T-NNNN into the project working tree (staged, not committed).
-  const mergeRes = gitRun(proj.dir, ["merge", "--squash", branch]);
+  // git merge needs an identity too (it fails with "Committer identity unknown" on a machine or CI runner with none).
+  const mergeRes = gitRun(proj.dir, [...fallbackIdentity(proj.dir), "merge", "--squash", branch]);
   if (mergeRes.status !== 0) {
     const conflicts = (git(proj.dir, ["diff", "--name-only", "--diff-filter=U"]) ?? "")
       .trim()

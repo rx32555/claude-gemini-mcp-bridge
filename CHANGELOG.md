@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SECURITY.md` with private vulnerability reporting instructions, scope, and credential-handling guidance.
 - GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
 
+### Changed
+- CI uses `actions/checkout@v5` and `actions/setup-node@v5` (Node 20 action runtime deprecated) and also tests Node 24.
+
+### Fixed
+- `tools/worktree.mjs merge` failed with "Committer identity unknown" on machines (and CI runners) without a git identity: `git merge --squash` now gets the same fallback identity as the worktree commit.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added
