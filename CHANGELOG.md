@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
 ### Added
 - Per-project `worktrees_dir` in `config/projects.json` (relative to the project folder, e.g. `".claude/worktrees"`, or absolute; falls back to `BRIDGE_WORKTREES_DIR`): places a project's isolated worktrees at `<worktrees_dir>/<project>-<T-NNNN>` so projects that locate sibling folders by walking up from their working directory keep working in isolation. When `worktrees_dir` resolves inside the project folder, `tools/bridge.mjs` validates that git ignores it (`git check-ignore`, rejecting unignored folders, the project root, or `.git/`) before launching `agy`; `tools/worktree.mjs` (`diff`, `merge`, `discard`, and `list`) supports both `BRIDGE_WORKTREES_DIR` and per-project `worktrees_dir` folders.
 - Startup MCP update instructions: `tools/bridge.mjs gemini` reads the cached update check synchronously (`readCachedUpdate` in `tools/update-check.mjs`, no network) and passes `instructions` to `McpServer` when a newer release is cached so Claude asks the user upon connecting whether to apply it (omitted when up to date, uncached, or `BRIDGE_UPDATE_CHECK=0`).
@@ -85,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/releases/tag/v1.0.0
