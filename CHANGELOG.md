@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Single-segment `*` / `?` wildcards (no `**`) and leading `!` exclusions (removing matches from earlier entries) for plain string entries in `worktree_links` (`config/projects.json`): expanded against the original project in stable deduplicated order, leaving tracked files/folders already checked out in the worktree and `.git` untouched without warning, emitting an informational note when a wildcard matches nothing, and skipping `{ path, from }` objects with wildcards with a warning. `tools/worktree.mjs` also expands wildcard entries when unlinking before `merge`/`discard`.
+- Leading `~` home-directory expansion in `worktree_links` `{ "path", "from" }` entries (matching `worktrees_dir`).
+- `tools/worktree.mjs list --stale` (shows only cleanable non-running worktrees — `approved`/`closed`, no task/state on the board, or missing folder with an orphan `bridge/T-NNNN` branch — with suggested `merge` or `discard --yes` commands), `--json` (outputs the list as JSON, combinable with `--stale`), and a footer warning for any project in `config/projects.json` whose in-project `worktrees_dir` is not ignored by git (`git check-ignore`).
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

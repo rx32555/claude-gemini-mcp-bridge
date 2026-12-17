@@ -1,5 +1,5 @@
 {
-  "_help": "Copy to config/projects.json (setup.mjs creates an empty one). One entry per sibling project folder used in a task's `project:`. env = variables set for Gemini; path_prepend = folders put first in PATH (absolute or relative to the project folder); minutes = agy time limit for that project (integer 5-120; default AGY_MINUTES); isolation = \"worktree\" to run each task in an isolated git worktree on branch bridge/T-NNNN, or \"none\" (default; a task header's `isolation:` overrides this); worktrees_dir = folder where this project's worktrees are created as <worktrees_dir>/<project>-<T-NNNN> (relative to the project folder, e.g. \".claude/worktrees\", or absolute; default BRIDGE_WORKTREES_DIR; if inside the project folder it must be git-ignored); worktree_links = git-ignored paths to expose in the worktree (folders as junction/symlink — shared; files as copies): either a relative path string from the original project or { \"path\": \"<rel in worktree, no ..>\", \"from\": \"<relative to original project or absolute>\" }. Read on every delegation: no restart needed. Never put passwords or tokens here.",
+  "_help": "Copy to config/projects.json (setup.mjs creates an empty one). One entry per sibling project folder used in a task's `project:`. env = variables set for Gemini; path_prepend = folders put first in PATH (absolute or relative to the project folder); minutes = agy time limit for that project (integer 5-120; default AGY_MINUTES); isolation = \"worktree\" to run each task in an isolated git worktree on branch bridge/T-NNNN, or \"none\" (default; a task header's `isolation:` overrides this); worktrees_dir = folder where this project's worktrees are created as <worktrees_dir>/<project>-<T-NNNN> (relative to the project folder, e.g. \".claude/worktrees\", absolute, or starting with ~; default BRIDGE_WORKTREES_DIR; if inside the project folder it must be git-ignored); worktree_links = git-ignored paths to expose in the worktree (folders as junction/symlink — shared; files as copies): either a relative path string from the original project (supporting per-segment * and ? wildcards — not ** — and leading ! exclusions for earlier matches) or { \"path\": \"<rel in worktree, no .. or wildcards>\", \"from\": \"<relative to original project, absolute, or starting with ~>\" }. Read on every delegation: no restart needed. Never put passwords or tokens here.",
   "projects": {
     "my-app": {
       "env": {
@@ -17,9 +17,12 @@
         "node_modules",
         ".venv",
         "config/local.json",
+        "db/*",
+        "!db/*.bak",
+        "!db/_cache",
         {
           "path": "php",
-          "from": "../shared-tools/php"
+          "from": "~/shared-tools/php"
         }
       ]
     }

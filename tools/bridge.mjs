@@ -343,6 +343,10 @@ function getVar(env, name) {
 // -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreesDir: string | null, worktreesDirRaw: string | null, worktreesDirError: string | null, worktreeLinks: [{ path: text, from: text | null }] }
 const ISOLATION_MODES = ["none", "worktree"];
 
+function expandHome(p) {
+  return p.replace(/^~(?=$|[\\/])/, os.homedir());
+}
+
 function projectEnvironment(proj) {
   const empty = {
     extra: null,
@@ -399,7 +403,7 @@ function projectEnvironment(proj) {
       const raw = p.worktrees_dir.trim();
       if (raw) {
         worktreesDirRaw = raw;
-        const expanded = raw.replace(/^~(?=$|[\\/])/, HOME);
+        const expanded = expandHome(raw);
         worktreesDir = path.resolve(proj.dir, expanded);
       }
     }
@@ -906,13 +910,114 @@ function isInside(child, parent) {
   return a.startsWith(b + sep);
 }
 
+function hasWildcard(s) {
+  return /[*?]/.test(s);
+}
+
+function hasDoubleStar(s) {
+  return s.includes("**");
+}
+
+function segmentGlobToRegex(seg) {
+  const escaped = seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
+  return new RegExp(`^${escaped}$`, WIN ? "i" : "");
+}
+
+function parseWorktreeLinkPattern(raw) {
+  const cleaned = raw.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return { error: "empty" };
+  if (path.isAbsolute(cleaned) || (WIN && /^[a-zA-Z]:/.test(cleaned))) return { error: "absolute" };
+  const rawSegs = cleaned.split(/[\\/]+/);
+  if (rawSegs.includes("..")) return { error: "dotdot" };
+  const segs = rawSegs.filter((s) => s && s !== ".");
+  if (!segs.length) return { error: "empty" };
+  if (segs.some(hasDoubleStar)) return { error: "doublestar" };
+  return { cleaned: segs.join("/"), segs };
+}
+
+function expandWildcardInDir(rootDir, segs) {
+  const results = [];
+  const walk = (curDir, idx, relParts) => {
+    const seg = segs[idx];
+    const isLast = idx === segs.length - 1;
+    if (!hasWildcard(seg)) {
+      if (idx === 0 && seg.toLowerCase() === ".git") return;
+      const nextPath = path.join(curDir, seg);
+      let st;
+      try {
+        st = fs.statSync(nextPath);
+      } catch {
+        return;
+      }
+      const nextParts = [...relParts, seg];
+      if (isLast) {
+        results.push(nextParts.join("/"));
+      } else if (st.isDirectory()) {
+        walk(nextPath, idx + 1, nextParts);
+      }
+      return;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const re = segmentGlobToRegex(seg);
+    const names = entries
+      .map((e) => e.name)
+      .filter((name) => {
+        if (idx === 0 && name.toLowerCase() === ".git") return false;
+        return re.test(name);
+      })
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const name of names) {
+      const nextPath = path.join(curDir, name);
+      const nextParts = [...relParts, name];
+      if (isLast) {
+        results.push(nextParts.join("/"));
+      } else {
+        let st;
+        try {
+          st = fs.statSync(nextPath);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          walk(nextPath, idx + 1, nextParts);
+        }
+      }
+    }
+  };
+  walk(rootDir, 0, []);
+  return results;
+}
+
+function matchesPatternPrefixOrExact(relPosix, patternSegs) {
+  const pathSegs = relPosix.split("/");
+  if (pathSegs.length < patternSegs.length) return false;
+  for (let i = 0; i < patternSegs.length; i++) {
+    if (!segmentGlobToRegex(patternSegs[i]).test(pathSegs[i])) return false;
+  }
+  return true;
+}
+
 // Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
-// project (or an explicit `from` path resolved against the original project folder) into the worktree so tests and
-// local configs work without git seeing them as changes.
+// project (or an explicit `from` path resolved against the original project folder, with leading `~` expanded) into
+// the worktree so tests and local configs work without git seeing them as changes. Plain string entries also support
+// per-segment `*` / `?` wildcards (not `**`) expanded against the original project and `!` exclusions.
 function applyWorktreeLinks(projectDir, worktreeDir, links) {
   const linkedDirs = [];
   const copiedFiles = [];
   const warnings = [];
+  let planned = [];
+  const normKey = (relPosix) => (WIN ? relPosix.toLowerCase() : relPosix);
+  const addPlanned = (item) => {
+    const key = normKey(item.relPosix);
+    if (planned.some((p) => normKey(p.relPosix) === key)) return;
+    planned.push(item);
+  };
+
   for (const rawEntry of links ?? []) {
     let rawPath;
     let rawFrom = null;
@@ -934,7 +1039,61 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       continue;
     }
 
-    const cleanedPath = rawPath.trim().replace(/[\\/]+$/, "");
+    if (rawFrom !== null && (hasWildcard(rawPath) || hasWildcard(rawFrom))) {
+      warnings.push(`worktree_links: skipped object entry for "${rawPath}" (wildcards are only supported in plain string entries, not { "path", "from" } objects).`);
+      continue;
+    }
+
+    const trimmed = rawPath.trim();
+    if (rawFrom === null && trimmed.startsWith("!")) {
+      const exclBody = trimmed.slice(1);
+      const parsed = parseWorktreeLinkPattern(exclBody);
+      if (parsed.error === "doublestar") {
+        warnings.push(`worktree_links: skipped exclusion "${rawPath}" ("**" recursive wildcards are not supported; use "*" or "?" within a path segment).`);
+        continue;
+      }
+      if (parsed.error === "dotdot") {
+        warnings.push(`worktree_links: skipped exclusion "${rawPath}" (cannot contain "..").`);
+        continue;
+      }
+      if (parsed.error) {
+        warnings.push(`worktree_links: skipped invalid exclusion "${rawPath}" (must be a relative path pattern).`);
+        continue;
+      }
+      planned = planned.filter((item) => !matchesPatternPrefixOrExact(item.relPosix, parsed.segs));
+      continue;
+    }
+
+    if (rawFrom === null && hasWildcard(trimmed)) {
+      const parsed = parseWorktreeLinkPattern(trimmed);
+      if (parsed.error === "doublestar") {
+        warnings.push(`worktree_links: skipped "${rawPath}" ("**" recursive wildcards are not supported; use "*" or "?" within a path segment).`);
+        continue;
+      }
+      if (parsed.error === "dotdot") {
+        warnings.push(`worktree_links: skipped path "${rawPath}" ("path" must stay inside the worktree and cannot contain "..").`);
+        continue;
+      }
+      if (parsed.error) {
+        warnings.push(`worktree_links: skipped invalid path "${rawPath}" (must be a relative path inside the worktree).`);
+        continue;
+      }
+      if (parsed.segs[0].toLowerCase() === ".git") {
+        warnings.push(`worktree_links: skipped "${rawPath}" (.git cannot be linked).`);
+        continue;
+      }
+      const matched = expandWildcardInDir(projectDir, parsed.segs);
+      if (!matched.length) {
+        warnings.push(`worktree_links: pattern "${parsed.cleaned}" matched nothing in ${projectDir}.`);
+        continue;
+      }
+      for (const relPosix of matched) {
+        addPlanned({ relPosix, rawPath: relPosix, rawFrom: null, fromWildcard: true });
+      }
+      continue;
+    }
+
+    const cleanedPath = trimmed.replace(/[\\/]+$/, "");
     if (!cleanedPath || path.isAbsolute(cleanedPath) || (WIN && /^[a-zA-Z]:/.test(cleanedPath))) {
       warnings.push(`worktree_links: skipped invalid path "${rawPath}" (must be a relative path inside the worktree).`);
       continue;
@@ -954,7 +1113,13 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       warnings.push(`worktree_links: skipped "${relPosix}" (.git cannot be linked).`);
       continue;
     }
-    const src = rawFrom ? path.resolve(projectDir, rawFrom.trim()) : path.resolve(projectDir, rel);
+    addPlanned({ relPosix, rawPath, rawFrom, fromWildcard: false });
+  }
+
+  for (const item of planned) {
+    const { relPosix, rawFrom, fromWildcard } = item;
+    const dest = path.resolve(worktreeDir, relPosix);
+    const src = rawFrom ? path.resolve(projectDir, expandHome(rawFrom.trim())) : path.resolve(projectDir, relPosix);
     let st;
     try {
       st = fs.statSync(src);
@@ -970,10 +1135,28 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       warnings.push(`worktree_links: "${relPosix}" is neither a folder nor a regular file; skipped.`);
       continue;
     }
+
+    const displayLabel = rawFrom ? `${relPosix} (from ${src})` : relPosix;
+    let destStat = null;
+    try {
+      destStat = fs.lstatSync(dest);
+    } catch {}
+
     // On Windows a junction is treated by git as a directory (matches trailing-slash patterns like "dir/");
     // on POSIX a symlink is not a directory, so git only ignores it when the non-trailing pattern matches.
     const checkArg = st.isDirectory() && WIN ? `${relPosix}/` : relPosix;
     const ignored = gitRun(worktreeDir, ["check-ignore", "-q", "--", checkArg]).status === 0;
+
+    if (fromWildcard && destStat) {
+      if (st.isDirectory() && destStat.isSymbolicLink() && samePath(dest, src) && ignored) {
+        linkedDirs.push(displayLabel);
+      } else if (st.isFile() && destStat.isFile() && !destStat.isSymbolicLink() && ignored) {
+        copiedFiles.push(displayLabel);
+      }
+      // Tracked files/folders already checked out by git in the worktree are left untouched without a warning.
+      continue;
+    }
+
     if (!ignored) {
       const posixSlashHint =
         st.isDirectory() && !WIN && gitRun(worktreeDir, ["check-ignore", "-q", "--", `${relPosix}/`]).status === 0
@@ -982,11 +1165,6 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       warnings.push(`worktree_links: "${relPosix}" is not ignored by git in the worktree (git check-ignore)${posixSlashHint}; skipped.`);
       continue;
     }
-    const displayLabel = rawFrom ? `${relPosix} (from ${src})` : relPosix;
-    let destStat = null;
-    try {
-      destStat = fs.lstatSync(dest);
-    } catch {}
     if (destStat) {
       if (st.isDirectory()) {
         if (destStat.isSymbolicLink() && samePath(dest, src)) {

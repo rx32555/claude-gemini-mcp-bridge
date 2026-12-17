@@ -78,7 +78,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/watch.mjs [T-NNNN]` | Colored live view of what Gemini is doing, for a terminal (respects `NO_COLOR` and disables color when piped): shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` | Creates `board/tasks/T-NNNN.md` from `board/templates/task.md` with the next free number across the workspace (never overwrites). |
 | `tools/board.mjs [--check]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers; custom fields in `board/templates/*.md` count as known). |
-| `tools/worktree.mjs list` / `T-NNNN <diff\|merge\|discard> [--yes]` | List active and stale worktrees and `bridge/*` branches (`list`, read-only), or inspect (`diff`, including untracked files), squash-merge (`merge`, staged for Claude to commit), or discard (`discard --yes`) an isolated task's worktree. |
+| `tools/worktree.mjs list [--stale] [--json]` / `T-NNNN <diff\|merge\|discard> [--yes]` | List active and stale worktrees and `bridge/*` branches (`list`, read-only; `--stale` filters cleanable ones with suggested `merge`/`discard --yes` commands; `--json` outputs a JSON list; also warns on unignored in-project `worktrees_dir`), or inspect (`diff`, including untracked files), squash-merge (`merge`, staged for Claude to commit), or discard (`discard --yes`) an isolated task's worktree. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
 | `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, worktree isolation and `tools/worktree.mjs`, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
@@ -117,9 +117,14 @@ parallel, or for large or risky changes).
   git-ignored files or folders (`node_modules`, `.venv`, local configs). To expose git-ignored paths in the worktree,
   list them under `"worktree_links"` in `config/projects.json`:
   - A relative path string (e.g. `"node_modules"`, `"config/local.json"`) points to the same path in the original project.
-  - An object `{ "path": "php", "from": "../shared-tools/php" }` maps a relative destination inside the worktree (`path`,
-    no `..`) to a source resolved against the **original** project folder or an absolute path (`from`, which may live
-    outside the project).
+    Plain string entries also support single-segment `*` and `?` wildcards (not `**`), expanded against the original
+    project in stable deduplicated order (e.g. `"db/*"`), and leading `!` exclusions to remove matches from earlier
+    entries (e.g. `"!db/*.bak"`, `"!db/_cache"`). Tracked files/folders already checked out by git in the worktree and
+    `.git` are left untouched without a warning per file; a wildcard that matches nothing emits an informational note.
+  - An object `{ "path": "php", "from": "~/shared-tools/php" }` maps a relative destination inside the worktree (`path`,
+    no `..`) to a source resolved against the **original** project folder, an absolute path, or a `~` home-relative path
+    (`from`, which may live outside the project). Wildcards are not supported in `{ path, from }` objects (warned and
+    skipped).
   Folders are linked (NTFS junction on Windows, symlink on macOS/Linux — **shared** with the source), and files are
   copied (isolated). `path` must be git-ignored in the worktree; missing or malformed entries are skipped with a warning.
   On macOS and Linux, omit the trailing `/` in `.gitignore` (write `node_modules`, not `node_modules/`) so git ignores
@@ -132,11 +137,16 @@ parallel, or for large or risky changes).
      if the project has uncommitted changes in touched files or if `HEAD` does not contain the base commit; on conflict it
      leaves everything intact to resolve).
   3. To throw away a task's worktree and branch completely: `node tools/worktree.mjs T-NNNN discard` (dry run), then
-     `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders (including external `from` targets) are unlinked
-     safely before removal, never deleting the original folder's contents.
+     `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders (including external `from` targets and wildcard links)
+     are unlinked safely before removal, never deleting the original folder's contents.
   4. To audit all worktrees in `BRIDGE_WORKTREES_DIR`, per-project `worktrees_dir` folders from `config/projects.json`,
-     and `bridge/T-NNNN` branches across projects (read-only): `node tools/worktree.mjs list`. It flags stale worktrees
-     (from `closed` or untracked tasks) and prints the `discard --yes` command to clean them up.
+     and `bridge/T-NNNN` branches across projects (read-only): `node tools/worktree.mjs list [--stale] [--json]`.
+     - `--stale` shows only cleanable worktrees (not running, and either `approved`/`closed`, missing task/state on the
+       board, or missing worktree folder with a leftover `bridge/T-NNNN` branch) with the suggested `merge` (when an
+       approved worktree still has unmerged changes) or `discard --yes` command for each.
+     - `--json` outputs the same list as JSON for scripts (combinable with `--stale`).
+     - At the foot of `list`, it warns about any project in `config/projects.json` whose `worktrees_dir` resolves inside
+       the project folder without being ignored by git (`git check-ignore`).
 
 ### Safety features
 
