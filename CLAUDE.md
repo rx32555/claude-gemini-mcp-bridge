@@ -70,6 +70,6 @@ about that folder's code (read-only).
   subagent, and documented flags. Do not add new flags or modes (`--agent`, `acp`, `--input-format`…) without checking
   antigravity.google/terms and the FAQ first and without the user's OK. Never read, copy or reuse agy's stored tokens.
   One person per Antigravity plan.
-- Before delegating something long, check Gemini's quota with `agy usage`.
+- `gemini_delegate_task` checks Gemini's quota automatically via `agy usage` (showing remaining quota, warning below `AGY_QUOTA_WARN`, and blocking at 0%), so you do not need to run `agy usage` by hand before delegating—only when planning several tasks ahead.
 - Passwords and tokens never go on the board or in git: the task says where they are.
 - Report what you observed, and also what you did not test.

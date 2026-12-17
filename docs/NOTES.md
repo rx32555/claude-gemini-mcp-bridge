@@ -34,6 +34,28 @@ Things learned while building and using the bridge. Versions matter: these were 
   2,475 / 23,478 and 8 / 12 / 22 / 191 s for low / medium / high / xhigh. The final `result` event (`json` and
   `stream-json`) carries `usage` (input, output, thinking, cache read); the bridge stores it in the task's state.
 
+## Quota check (`agy usage`, agy 1.5.31)
+
+- `agy usage` (standalone subcommand, no arguments; takes ~1–2 s over the network) prints tab-separated lines:
+  ```text
+  Gemini Models	Weekly Limit Remaining	88%	2026-12-24T01:06:16Z
+  Gemini Models	Five Hour Limit Remaining	51%	2026-12-17T06:06:16Z
+  Claude and GPT models	Weekly Limit Remaining	100%
+  Claude and GPT models	Five Hour Limit Remaining	100%
+  ```
+- The fourth column (ISO-8601 UTC reset time) is optional and may be omitted when a window is at 100%. The bridge
+  matches `gemini-*` (or an empty `AGY_MODEL`) to `Gemini Models` and `claude-*` / `gpt-*` to `Claude and GPT models`,
+  and tolerates unrecognized lines (falling back to `Quota: unknown (…)` and still delegating if `agy usage` fails or
+  its format changes).
+- Before launching `agy -p` in `gemini_delegate_task`, the bridge runs `agy usage` with a 20 s timeout (disabled with
+  `AGY_QUOTA_CHECK=0`), stores `quota_before` in the task's state, refuses to launch when the minimum of the group's
+  windows is `0%`, and adds a `Note:` warning below `AGY_QUOTA_WARN` (default `15`, with an extra suggestion to lower
+  effort on `xhigh`).
+- If a run fails with a quota error (`RESOURCE_EXHAUSTED`, `quota reached`, etc., e.g.
+  `RESOURCE_EXHAUSTED (code 429): Individual quota reached. … Resets in 109h37m3s.`), `tools/outcome.mjs` detects it
+  and surfaces a `⛔ quota exhausted · resets in … (<local time>)` line in `gemini_status`, `gemini_wait`, and
+  `tools/wait.mjs`, with verdict `needs attention (quota exhausted)`.
+
 ## agy 1.5.30 quirks
 
 - `permissions.allow/deny` rules for `write_file` are **not applied in headless mode**.

@@ -95,6 +95,127 @@ export function usageLine(d) {
   );
 }
 
+// Quota remaining when the run started (from state.quota_before), if recorded.
+export function quotaBeforeLine(d) {
+  const q = d?.quota_before;
+  if (!q) return "";
+  const parts = [];
+  if (q.five_hour !== undefined && q.five_hour !== null) parts.push(`5 h ${q.five_hour}%`);
+  if (q.weekly !== undefined && q.weekly !== null) parts.push(`week ${q.weekly}%`);
+  if (!parts.length) return "";
+  return `   quota at start: ${parts.join(", ")}`;
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MAX_LOG_STDERR_BYTES = 256 * 1024;
+
+// Bounded read of the `stderr` field from a saved run log JSON (for legacy states where response/error were empty).
+function readLogStderr(logRef, { workDir = WORK, logsDir = LOGS, maxBytes = MAX_LOG_STDERR_BYTES } = {}) {
+  if (!logRef || typeof logRef !== "string") return "";
+  const norm = logRef.replace(/\\/g, path.sep);
+  const candidates = [path.isAbsolute(norm) ? norm : path.resolve(workDir, norm)];
+  if (logsDir) {
+    const byBase = path.join(logsDir, path.basename(norm));
+    if (!candidates.includes(byBase)) candidates.push(byBase);
+  }
+  const file = candidates.find((p) => {
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+  if (!file) return "";
+
+  let fd;
+  try {
+    const size = fs.statSync(file).size;
+    if (size <= 0) return "";
+    const readLen = Math.min(size, maxBytes);
+    const offset = Math.max(0, size - readLen);
+    const buf = Buffer.alloc(readLen);
+    fd = fs.openSync(file, "r");
+    fs.readSync(fd, buf, 0, readLen, offset);
+    const chunk = buf.toString("utf8");
+    if (offset === 0) {
+      const parsed = JSON.parse(chunk);
+      return typeof parsed?.stderr === "string" ? parsed.stderr : "";
+    }
+    const m = chunk.match(/"stderr"\s*:\s*("(?:\\.|[^"\\])*")\s*\}\s*$/);
+    if (!m) return "";
+    const decoded = JSON.parse(m[1]);
+    return typeof decoded === "string" ? decoded : "";
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+// Detects whether a failed run ended because of an exhausted quota (case-insensitive) and parses any "Resets in ..." duration.
+// Checks response, error, and (if both are empty and state.log is set) the log file's stderr (bounded read).
+export function detectQuotaExhausted(d, opts = {}) {
+  if (!d || d.status === "finished" || d.status === "running") return null;
+  const parts = [d.response, d.error].filter((v) => typeof v === "string" && v.trim());
+  let text = parts.join("\n");
+  if (!text && d.log) {
+    text = readLogStderr(d.log, opts);
+  }
+  if (!text) return null;
+  const isQuotaError =
+    /resource_exhausted/i.test(text) ||
+    /quota\s+(?:reached|exhausted|exceeded|limit)/i.test(text) ||
+    /insufficient\s+quota/i.test(text) ||
+    /rate\s*limit\s*exceeded/i.test(text) ||
+    (/\b429\b/.test(text) && /\bquota\b/i.test(text));
+  if (!isQuotaError) return null;
+
+  const m = text.match(/resets?\s+in\s+((?:\d+\s*[dhms]\s*)+)/i);
+  if (!m) return { resetsIn: null, resetAt: null };
+
+  let days = 0;
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  for (const part of m[1].matchAll(/(\d+)\s*([dhms])/gi)) {
+    const val = Number(part[1]);
+    const unit = part[2].toLowerCase();
+    if (unit === "d") days += val;
+    else if (unit === "h") hours += val;
+    else if (unit === "m") minutes += val;
+    else if (unit === "s") seconds += val;
+  }
+  const totalMs = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  if (totalMs <= 0) return { resetsIn: null, resetAt: null };
+
+  const compactParts = [];
+  if (days) compactParts.push(`${days}d`);
+  if (hours) compactParts.push(`${hours}h`);
+  if (minutes) compactParts.push(`${minutes}m`);
+  if (!days && !hours && seconds) compactParts.push(`${seconds}s`);
+  const resetsIn = compactParts.join("") || `${seconds}s`;
+
+  const refMs = Date.parse(d.ended) || Date.parse(d.started) || Date.now();
+  const dt = new Date(refMs + totalMs);
+  const wd = WEEKDAYS[dt.getDay()];
+  const dd = String(dt.getDate()).padStart(2, "0");
+  const mo = String(dt.getMonth() + 1).padStart(2, "0");
+  const hh = String(dt.getHours()).padStart(2, "0");
+  const mm = String(dt.getMinutes()).padStart(2, "0");
+  return { resetsIn, resetAt: `${wd} ${dd}-${mo} ${hh}:${mm}` };
+}
+
+export function quotaExhaustedLine(d, opts = {}) {
+  const q = detectQuotaExhausted(d, opts);
+  if (!q) return "";
+  if (q.resetsIn && q.resetAt) return `   ⛔ quota exhausted · resets in ${q.resetsIn} (${q.resetAt})`;
+  return "   ⛔ quota exhausted";
+}
+
 // Worktree summary line when a task ran in an isolated git worktree.
 export function worktreeLine(d) {
   const w = d?.worktree;
@@ -144,10 +265,14 @@ export function formatOutcome(task_id, d, { workDir = WORK, boardDir = BOARD, lo
   const lines = [];
   const took = d.ended ? ` in ${((Date.parse(d.ended) - Date.parse(d.started)) / 60000).toFixed(1)} min` : "";
   lines.push(`${task_id}: ${d.status}${took}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : " · work/"} · agy status: ${d.agy_status ?? "—"}`);
+  const quotaLine = quotaExhaustedLine(d, { workDir, logsDir });
+  if (quotaLine) lines.push(quotaLine);
   const wt = worktreeLine(d);
   if (wt) lines.push(wt);
   const usage = usageLine(d);
   if (usage) lines.push(usage);
+  const qStart = quotaBeforeLine(d);
+  if (qStart) lines.push(qStart);
 
   const resultFile = path.join(boardDir, "results", `${task_id}.md`);
   let resultOk = false;
@@ -179,10 +304,10 @@ export function formatOutcome(task_id, d, { workDir = WORK, boardDir = BOARD, lo
   if (d.log) lines.push(`   log: ${d.log}`);
   if (d.response) lines.push(`   agy reply (start): ${d.response.slice(0, 1200).replace(/\n/g, "\n     ")}${d.response.length > 1200 ? " …" : ""}`);
 
-  const ok = d.status === "finished" && resultOk && integrityOk && dntOk;
+  const ok = d.status === "finished" && resultOk && integrityOk && dntOk && !quotaLine;
   const exitCode = ok ? 0 : 1;
   const verdict = ok ? "ok" : "needs attention";
-  const verdictLine = ok ? "Verdict: ok" : "Verdict: needs attention";
+  const verdictLine = ok ? "Verdict: ok" : quotaLine ? "Verdict: needs attention (quota exhausted)" : "Verdict: needs attention";
   const body = lines.join("\n");
   return {
     text: includeVerdict ? `${verdictLine}\n${body}` : body,
@@ -229,6 +354,7 @@ export function formatStillRunning(task_id, d, { waitSeconds, boardDir = BOARD, 
     `${task_id}: still running${origin} (waited ${waitSeconds} s${elapsedPart})${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : " · work/"}${closing}`,
     worktreeLine(d),
     usageLine(d),
+    quotaBeforeLine(d),
     progress || "   progress: waiting for first step...",
     `   Call gemini_wait("${task_id}") again to keep waiting.`,
   ]
@@ -237,7 +363,7 @@ export function formatStillRunning(task_id, d, { waitSeconds, boardDir = BOARD, 
 }
 
 // Status block for gemini_status (matches its existing output format).
-export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20, boardDir = BOARD, logsDir = LOGS } = {}) {
+export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20, workDir = WORK, boardDir = BOARD, logsDir = LOGS } = {}) {
   if (!d) return `${task_id}: no run recorded · result on board: ${resultState(task_id, null, boardDir)}`;
   const result = resultState(task_id, d.started, boardDir);
   const running = d.status === "running";
@@ -255,9 +381,11 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
   const progress = running ? liveProgress(task_id, { logsDir }) : "";
   return [
     `${task_id}: ${statusText}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : ""} · started ${d.started}${d.ended ? ` · ended ${d.ended}` : ""} · result on board: ${result}`,
+    quotaExhaustedLine(d, { workDir, logsDir }),
     worktreeLine(d),
     d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
     usageLine(d),
+    quotaBeforeLine(d),
     ...fileLines(d.files),
     progress,
     d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",

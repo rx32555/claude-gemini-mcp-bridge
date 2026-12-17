@@ -57,6 +57,16 @@ const AGY_MINUTES = Number(process.env.AGY_MINUTES ?? 20);
 const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS === "1";
 // "1" (default): ask Gemini to narrate what it is about to do before each group of actions; "0" turns it off.
 const AGY_NARRATE = process.env.AGY_NARRATE !== "0";
+function parseQuotaWarn(raw) {
+  if (raw === undefined || raw === "") return 15;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 15;
+  return Math.min(100, Math.max(0, n));
+}
+const AGY_QUOTA_WARN = parseQuotaWarn(process.env.AGY_QUOTA_WARN);
+// "1" (default): run `agy usage` before delegating; "0" skips the quota check.
+const AGY_QUOTA_CHECK = process.env.AGY_QUOTA_CHECK !== "0";
+const AGY_QUOTA_TIMEOUT_MS = 20_000;
 const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
 
 function firstExisting(candidates, fallback) {
@@ -74,6 +84,19 @@ function clock(d = new Date()) {
 function truncate(text, max = MAX_TEXT) {
   if (!text) return "";
   return text.length > max ? text.slice(0, max) + `\n…[truncated, ${text.length - max} more characters in the log]` : text;
+}
+
+function firstNonEmpty(...vals) {
+  for (const v of vals) {
+    if (typeof v === "string" && v.trim()) return v;
+  }
+  return "";
+}
+
+function tail(text, max = 2000) {
+  const s = String(text ?? "").trim();
+  if (!s) return "";
+  return s.length > max ? `…[truncated, ${s.length - max} earlier characters in the log]\n` + s.slice(-max) : s;
 }
 
 function ok(t) {
@@ -133,6 +156,158 @@ function modelFor(effort) {
         `AGY_MODEL is ${base ? `"${base}"` : "not set"}. Delegate without effort, or set AGY_MODEL in the MCP config.`,
     };
   return { model: `${m[1]}-${e}`, effort: e };
+}
+
+// ------------------------------------------------ quota check (`agy usage`)
+function quotaGroupForModel(model) {
+  const m = (model ?? "").trim();
+  if (/^(claude|gpt)-/i.test(m)) return "Claude and GPT models";
+  return "Gemini Models";
+}
+
+// Parses `agy usage` tab-separated output, tolerating unrecognized lines and missing reset times.
+function parseAgyUsage(stdout) {
+  const groups = new Map();
+  for (const rawLine of String(stdout ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const cols = line.split("\t").map((c) => c.trim());
+    if (cols.length < 3) continue;
+    const [groupName, windowLabel, pctRaw, resetRaw] = cols;
+    if (!groupName || !windowLabel) continue;
+    const pctMatch = pctRaw.match(/^(\d+(?:\.\d+)?)\s*%$/);
+    if (!pctMatch) continue;
+    const pct = Number(pctMatch[1]);
+    if (!Number.isFinite(pct)) continue;
+    let kind = null;
+    if (/five\s*hour|5\s*h/i.test(windowLabel)) kind = "five_hour";
+    else if (/weekly|week/i.test(windowLabel)) kind = "weekly";
+    else continue;
+    const resetIso = resetRaw && !Number.isNaN(Date.parse(resetRaw)) ? resetRaw : null;
+    const key = groupName.toLowerCase();
+    if (!groups.has(key)) {
+      groups.set(key, {
+        group: groupName,
+        five_hour: null,
+        five_hour_resets: null,
+        weekly: null,
+        weekly_resets: null,
+      });
+    }
+    const entry = groups.get(key);
+    entry[kind] = pct;
+    entry[`${kind}_resets`] = resetIso;
+  }
+  return groups;
+}
+
+function formatShortLocalTime(iso, now = new Date()) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+    return `${hh}:${mm}`;
+  }
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  return `${dd}-${mo} ${hh}:${mm}`;
+}
+
+function formatQuotaSummary(parsed, now = new Date()) {
+  const parts = [];
+  if (parsed.five_hour !== null) {
+    const r = formatShortLocalTime(parsed.five_hour_resets, now);
+    parts.push(`5 h ${parsed.five_hour}%${r ? ` (resets ${r})` : ""}`);
+  }
+  if (parsed.weekly !== null) {
+    const r = formatShortLocalTime(parsed.weekly_resets, now);
+    parts.push(`week ${parsed.weekly}%${r ? ` (resets ${r})` : ""}`);
+  }
+  return parts.join(", ");
+}
+
+function runAgyUsage(timeoutMs = AGY_QUOTA_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let child;
+    const env = { ...process.env };
+    setVar(env, "BRIDGE_DEPTH", String(DEPTH + 1));
+    try {
+      const isNodeScript = /\.m?js$/i.test(AGY);
+      child = spawn(isNodeScript ? process.execPath : AGY, isNodeScript ? [AGY, "usage"] : ["usage"], {
+        cwd: WORK,
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (e) {
+      resolve({ code: -1, stdout: "", stderr: String(e), timedOut: false });
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (WIN) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      else child.kill("SIGTERM");
+    }, timeoutMs);
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    let settled = false;
+    const finish = (code, spawnErr) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (spawnErr) stderr += (stderr ? "\n" : "") + String(spawnErr);
+      resolve({ code, stdout, stderr, timedOut });
+    };
+    child.on("error", (e) => finish(-1, e));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+async function checkQuota(model) {
+  const expectedGroup = quotaGroupForModel(model);
+  const r = await runAgyUsage();
+  if (r.timedOut) {
+    const reason = `agy usage timed out after ${Math.round(AGY_QUOTA_TIMEOUT_MS / 1000)} s`;
+    return { ok: false, reason, line: `Quota: unknown (${reason})` };
+  }
+  if (r.code !== 0) {
+    const detail = (r.stderr || r.stdout || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    const reason = `agy usage failed (code ${r.code}${detail ? `: ${detail}` : ""})`;
+    return { ok: false, reason, line: `Quota: unknown (${reason})` };
+  }
+  const groups = parseAgyUsage(r.stdout);
+  const parsed = groups.get(expectedGroup.toLowerCase());
+  if (!parsed || (parsed.five_hour === null && parsed.weekly === null)) {
+    const reason = groups.size
+      ? `group "${expectedGroup}" not found in agy usage output`
+      : "could not parse agy usage output";
+    return { ok: false, reason, line: `Quota: unknown (${reason})` };
+  }
+  const vals = [parsed.five_hour, parsed.weekly].filter((v) => v !== null);
+  const minPct = Math.min(...vals);
+  const now = new Date();
+  const summary = formatQuotaSummary(parsed, now);
+  return {
+    ok: true,
+    parsed,
+    minPct,
+    summary,
+    line: `Quota (${parsed.group}): ${summary}`,
+    quotaBefore: {
+      group: parsed.group,
+      five_hour: parsed.five_hour,
+      weekly: parsed.weekly,
+      resets: {
+        five_hour: parsed.five_hour_resets,
+        weekly: parsed.weekly_resets,
+      },
+    },
+  };
 }
 
 // ------------------------------------------------ per-project environment (config/projects.json)
@@ -692,8 +867,7 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
   return { linkedDirs, copiedFiles, warnings };
 }
 
-// Creates (round 1) or reuses (round 2+) an isolated git worktree for a project task on branch bridge/T-NNNN.
-function ensureWorktree(task_id, proj, links) {
+function checkWorktreePrereqs(proj) {
   const top = git(proj.dir, ["rev-parse", "--show-toplevel"]);
   if (top === null || !samePath(top.trim(), proj.dir)) {
     return { error: `Cannot use worktree isolation for ${proj.name}: ${proj.dir} is not a git repository.` };
@@ -702,7 +876,14 @@ function ensureWorktree(task_id, proj, links) {
   if (head === null) {
     return { error: `Cannot use worktree isolation for ${proj.name}: ${proj.dir} has no commits yet. Make an initial commit first.` };
   }
-  const headSha = head.trim();
+  return { headSha: head.trim() };
+}
+
+// Creates (round 1) or reuses (round 2+) an isolated git worktree for a project task on branch bridge/T-NNNN.
+function ensureWorktree(task_id, proj, links) {
+  const prereq = checkWorktreePrereqs(proj);
+  if (prereq.error) return prereq;
+  const headSha = prereq.headSha;
   const projCommon = git(proj.dir, ["rev-parse", "--git-common-dir"]);
   const projCommonDir = projCommon ? path.resolve(proj.dir, projCommon.trim()) : path.join(proj.dir, ".git");
 
@@ -969,6 +1150,38 @@ function registerGemini(server) {
       const environment = projectEnvironment(proj);
       const iso = resolveIsolation(task_id, proj, taskHdr.isolation, environment.isolation, environment.isolationError);
       if (iso.error) return fail(iso.error);
+      if (iso.mode === "worktree") {
+        const prereq = checkWorktreePrereqs(proj);
+        if (prereq.error) return fail(prereq.error);
+      }
+      let quota = null;
+      let quotaNote = "";
+      if (AGY_QUOTA_CHECK) {
+        quota = await checkQuota(model);
+        if (quota.ok && quota.minPct <= 0) {
+          const exhaustedResets = [];
+          const now = new Date();
+          if (quota.parsed.five_hour !== null && quota.parsed.five_hour <= 0) {
+            const t = formatShortLocalTime(quota.parsed.five_hour_resets, now);
+            exhaustedResets.push(t ? `5 h resets ${t}` : "5 h window at 0%");
+          }
+          if (quota.parsed.weekly !== null && quota.parsed.weekly <= 0) {
+            const t = formatShortLocalTime(quota.parsed.weekly_resets, now);
+            exhaustedResets.push(t ? `week resets ${t}` : "weekly window at 0%");
+          }
+          return fail(
+            `${task_id}: quota exhausted for ${quota.parsed.group} (${quota.summary}). Not launching agy` +
+              (exhaustedResets.length ? ` (${exhaustedResets.join("; ")})` : "") +
+              ".\nSwitch Google account with gemini-account.cmd (Windows) or `agy logout` + `agy login`, or wait until it resets."
+          );
+        }
+        if (quota.ok && quota.minPct < AGY_QUOTA_WARN) {
+          const isXhigh = chosen.effort === "xhigh" || /-xhigh$/i.test(model ?? "");
+          quotaNote =
+            `Note: low quota for ${quota.parsed.group} (${quota.summary}; below ${AGY_QUOTA_WARN}% threshold).` +
+            (isXhigh ? " This task uses xhigh; consider lowering effort (e.g. high or medium) to save quota." : "");
+        }
+      }
       let worktree = null;
       if (iso.mode === "worktree") {
         const wt = ensureWorktree(task_id, proj, environment.worktreeLinks);
@@ -988,6 +1201,7 @@ function registerGemini(server) {
         round,
         minutes: limit,
         model,
+        ...(quota?.quotaBefore ? { quota_before: quota.quotaBefore } : {}),
         ...(worktreeState ? { worktree: worktreeState } : {}),
       };
       jobs.set(task_id, runningState);
@@ -1021,12 +1235,17 @@ function registerGemini(server) {
       }).then((r) => {
         const j = agyResult(r.stdout);
         const status = r.timedOut ? "timed_out" : r.code === 0 && j?.status === "SUCCESS" ? "finished" : "failed";
+        const errorText =
+          status !== "finished"
+            ? (typeof j?.error === "string" && j.error.trim() ? truncate(j.error.trim(), 2000) : tail(r.stderr, 2000)) || null
+            : null;
         const data = {
           started,
           project: projectName,
           round,
           minutes: limit,
           model,
+          ...(quota?.quotaBefore ? { quota_before: quota.quotaBefore } : {}),
           ...(worktreeState ? { worktree: worktreeState } : {}),
           environment: environment.summary,
           ended: new Date().toISOString(),
@@ -1035,7 +1254,8 @@ function registerGemini(server) {
           agy_status: j?.status ?? null,
           usage: j?.usage ?? null,
           log: r.log ? path.relative(WORK, r.log) : null,
-          response: truncate(j?.response ?? j?.error ?? r.stderr, 3000),
+          response: truncate(firstNonEmpty(j?.response, j?.error, r.stderr), 3000),
+          ...(errorText ? { error: errorText } : {}),
           integrity: compareFingerprints(fpBefore, fingerprint(proj.dir, workDir)),
           files: filesChanged(task_id, workDir, gitBefore, r.stdout),
           steps: agySteps(r.stdout),
@@ -1086,6 +1306,8 @@ function registerGemini(server) {
         }. ` +
           `Model: ${model || "agy's default"}${chosen.effort ? ` (effort ${chosen.effort}, from ${effortSource})` : ""}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
           `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}, narration ${AGY_NARRATE ? "on" : "off"}.\n` +
+          (quota ? `${quota.line}\n` : "") +
+          (quotaNote ? `${quotaNote}\n` : "") +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
           (worktreeNotes.length ? worktreeNotes.join("\n") + "\n" : "") +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
@@ -1122,7 +1344,7 @@ function registerGemini(server) {
       const blocks = ids.map((id) => {
         const d = readState(id, LOGS) ?? jobs.get(id);
         const inMemory = Boolean(d && jobs.get(id)?.started === d.started);
-        return formatStatus(id, d, { inMemory, defaultMinutes: AGY_MINUTES, boardDir: BOARD, logsDir: LOGS });
+        return formatStatus(id, d, { inMemory, defaultMinutes: AGY_MINUTES, workDir: WORK, boardDir: BOARD, logsDir: LOGS });
       });
       return ok(blocks.join("\n\n"));
     }

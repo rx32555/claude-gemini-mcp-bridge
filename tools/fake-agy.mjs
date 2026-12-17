@@ -14,6 +14,7 @@
 //                      { writes, commands, messages, events, delayMs, status, response, error, usage, exitCode,
 //                        denied_actions, stderr, logEnv }
 //   FAKE_AGY_LOG       Optional path to an NDJSON file where each invocation appends { ts, args, cwd, env }.
+//   FAKE_AGY_USAGE     Optional path to a file returned by `usage` (plain text, or JSON { stdout, stderr, exitCode }).
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -27,6 +28,9 @@ const VALID_MODELS = [
   "gemini-4-carbon-low",
   "gemini-4-carbon-medium",
   "gemini-4-carbon-high",
+  "claude-sonnet-4-6",
+  "claude-sonnet-4-6-medium",
+  "claude-sonnet-4-6-high",
 ];
 
 const DEFAULT_USAGE = {
@@ -123,6 +127,26 @@ if (sub === "models") {
   process.exit(0);
 }
 if (sub === "usage") {
+  const usageFile = process.env.FAKE_AGY_USAGE;
+  if (usageFile) {
+    let raw;
+    try {
+      raw = fs.readFileSync(usageFile, "utf8").replace(/^\uFEFF/, "");
+    } catch (e) {
+      console.error(`fake-agy: failed to read FAKE_AGY_USAGE (${usageFile}): ${e.message}`);
+      process.exit(1);
+    }
+    if (raw.trimStart().startsWith("{")) {
+      try {
+        const cfg = JSON.parse(raw);
+        if (cfg.stdout) process.stdout.write(String(cfg.stdout));
+        if (cfg.stderr) process.stderr.write(String(cfg.stderr));
+        process.exit(Number(cfg.exitCode ?? cfg.exit_code ?? 0));
+      } catch {}
+    }
+    process.stdout.write(raw);
+    process.exit(0);
+  }
   console.log("Plan: fake-agy (offline test stub)\nRemaining quota: 100%");
   process.exit(0);
 }

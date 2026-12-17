@@ -145,6 +145,8 @@ optional):
 | `AGY_MODEL` | agy's default | Model passed with `--model`. To let tasks choose their reasoning effort, use one whose name ends in its level (e.g. `gemini-4-neon-high`) |
 | `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
 | `AGY_NARRATE` | `1` (on) | `1` asks Gemini to narrate in 1–2 sentences before each group of actions (shown as `💬` in the live view); `0` omits that prompt instruction to save output tokens |
+| `AGY_QUOTA_CHECK` | `1` (on) | `1` runs `agy usage` before delegating to show remaining quota, warn when low, and block at 0%; `0` skips the check (saves ~1–2 s per delegation) |
+| `AGY_QUOTA_WARN` | `15` | Low-quota warning threshold (0–100%). Delegating below this percentage adds a `Note:` warning (and suggests lowering effort on `xhigh`) |
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
