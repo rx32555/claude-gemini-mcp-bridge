@@ -36,6 +36,7 @@ import {
   stateFile,
 } from "./outcome.mjs";
 import { checkTaskForDelegation, resolveProject as resolveProjectShared } from "./check-board.mjs";
+import { parseLivePort, startLiveServer } from "./live-server.mjs";
 
 const MODE = process.argv[2];
 const DEPTH = Number(process.env.BRIDGE_DEPTH ?? 0);
@@ -77,6 +78,9 @@ const AGY_QUOTA_WARN = parseQuotaWarn(process.env.AGY_QUOTA_WARN);
 // "1" (default): run `agy usage` before delegating; "0" skips the quota check.
 const AGY_QUOTA_CHECK = process.env.AGY_QUOTA_CHECK !== "0";
 const AGY_QUOTA_TIMEOUT_MS = 20_000;
+// "1" (default): serve the local browser live view on 127.0.0.1 lazily on first delegation; "0" disables it.
+const BRIDGE_LIVE_VIEW = process.env.BRIDGE_LIVE_VIEW !== "0";
+const BRIDGE_LIVE_PORT_RAW = process.env.BRIDGE_LIVE_PORT;
 const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
 
 function firstExisting(candidates, fallback) {
@@ -701,6 +705,36 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [],
 
 const jobs = new Map(); // task_id -> state of the run launched by THIS process
 
+let liveServerInstance = null;
+let liveServerPromise = null;
+
+async function ensureLiveServer() {
+  if (!BRIDGE_LIVE_VIEW) return { disabled: true };
+  if (liveServerInstance) return { server: liveServerInstance };
+  const parsed = parseLivePort(BRIDGE_LIVE_PORT_RAW);
+  if (parsed.error) return { error: parsed.error };
+  if (!liveServerPromise) {
+    liveServerPromise = startLiveServer({ logsDir: LOGS, boardDir: BOARD, port: parsed.port })
+      .then((inst) => {
+        liveServerInstance = inst;
+        return { server: inst };
+      })
+      .catch((e) => {
+        liveServerPromise = null;
+        const reason = e?.code === "EADDRINUSE" ? `port ${parsed.port} is already in use` : e?.message || String(e);
+        return { error: reason };
+      });
+  }
+  return liveServerPromise;
+}
+
+function closeLiveServer() {
+  const inst = liveServerInstance;
+  liveServerInstance = null;
+  liveServerPromise = null;
+  if (inst) inst.close().catch(() => {});
+}
+
 // SHA-256 fingerprint of the bridge's own files (and of the target project's .git/hooks and .git/config — including
 // the common git dir for worktrees — when the task works in another folder), to detect whether an agent modified them.
 function fingerprint(projectDir, workDir = null) {
@@ -1200,6 +1234,9 @@ function registerGemini(server) {
       }
       const workDir = worktree ? worktree.dir : proj.dir;
       const worktreeState = worktree ? { dir: worktree.dir, branch: worktree.branch, base: worktree.base } : null;
+      const liveSrv = await ensureLiveServer();
+      const liveUrl = liveSrv.server ? liveSrv.server.urlFor(task_id) : null;
+      const liveError = liveSrv.error ?? null;
       const limit = environment.minutes ?? AGY_MINUTES;
       const started = new Date().toISOString();
       const projectName = proj.name ?? null;
@@ -1211,6 +1248,7 @@ function registerGemini(server) {
         round,
         minutes: limit,
         model,
+        ...(liveUrl ? { live_url: liveUrl } : {}),
         ...(quota?.quotaBefore ? { quota_before: quota.quotaBefore } : {}),
         ...(worktreeState ? { worktree: worktreeState } : {}),
       };
@@ -1270,10 +1308,9 @@ function registerGemini(server) {
           files: filesChanged(task_id, workDir, gitBefore, r.stdout),
           steps: agySteps(r.stdout),
         };
-        jobs.set(task_id, data);
-        saveState(task_id, data);
         const a = data.files;
         const dntCount = a.measured ? a.do_not_touch.length + a.do_not_touch_by_command.length : 0;
+        // Append the final live line before saving the finished state so SSE readers always see ■ END before closing.
         try {
           fs.appendFileSync(
             live,
@@ -1285,6 +1322,8 @@ function registerGemini(server) {
             "utf8"
           );
         } catch {}
+        jobs.set(task_id, data);
+        saveState(task_id, data);
       });
       const worktreeNotes = [];
       if (worktree) {
@@ -1316,6 +1355,8 @@ function registerGemini(server) {
         }. ` +
           `Model: ${model || "agy's default"}${chosen.effort ? ` (effort ${chosen.effort}, from ${effortSource})` : ""}. agy mode: ${AGY_MODE || "default"}${AGY_SKIP_PERMISSIONS ? ", commands without asking" : ""}, ` +
           `limit ${limit} min${limit !== AGY_MINUTES ? " (the project's)" : ""}, narration ${AGY_NARRATE ? "on" : "off"}.\n` +
+          (liveUrl ? `Live view: ${liveUrl}\n` : "") +
+          (liveError ? `Note: live view server could not start (${liveError}).\n` : "") +
           (quota ? `${quota.line}\n` : "") +
           (quotaNote ? `${quotaNote}\n` : "") +
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
@@ -1516,5 +1557,16 @@ fs.mkdirSync(LOGS, { recursive: true });
 const server = new McpServer({ name: `bridge-${MODE}`, version: BRIDGE_VERSION });
 if (MODE === "gemini") registerGemini(server);
 else registerClaude(server);
-await server.connect(new StdioServerTransport());
+const transport = new StdioServerTransport();
+transport.onclose = closeLiveServer;
+process.stdin.on("end", closeLiveServer);
+process.once("SIGINT", () => {
+  closeLiveServer();
+  process.exit(0);
+});
+process.once("SIGTERM", () => {
+  closeLiveServer();
+  process.exit(0);
+});
+await server.connect(transport);
 console.error(`[bridge-${MODE}] ready · bridge ${BRIDGE_VERSION} · work=${WORK} · depth=${DEPTH} · exe=${MODE === "gemini" ? AGY : CLAUDE}`);

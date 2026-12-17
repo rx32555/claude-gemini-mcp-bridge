@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Live view in the browser: the `gemini` server serves a styled, self-updating page of Gemini's progress on
+  `127.0.0.1` only (read-only, strict CSP, all text escaped); `gemini_delegate_task`, `gemini_status` and `gemini_wait`
+  give its address, and CLAUDE.md says to open it in the app's browser panel by default. `BRIDGE_LIVE_VIEW=0` turns it
+  off; `BRIDGE_LIVE_PORT` fixes the port. `tools/watch.mjs` now uses the same colors in the terminal (`NO_COLOR`
+  respected). Line classification and palette shared in `tools/live-format.mjs`.
 - Live terminal screenshot (`docs/assets/watch.svg`) embedded in `README.md` with its zero-dependency generator script (`docs/assets/render-watch-svg.mjs`) rendering `docs/assets/watch-sample.txt`.
 - `CONTRIBUTING.md` covering local setup, offline test suites (`npm test`), project rules, contribution workflow, and release steps.
 - `SECURITY.md` with private vulnerability reporting instructions, scope, and credential-handling guidance.

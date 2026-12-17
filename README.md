@@ -11,9 +11,9 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
                          (all through work/board/: tasks, results, reviews)
 ```
 
-![Live terminal view of node tools/watch.mjs T-0001 showing Gemini narrating steps, calling tools with durations, and finishing with result status, integrity check, and file count](docs/assets/watch.svg)
+![Live view of T-0001 showing Gemini narrating steps, calling tools with durations, and finishing with result status, integrity check, and file count](docs/assets/watch.svg)
 
-*Live view (`node tools/watch.mjs T-0001`): Gemini narrates what it is about to do (`💬`), each tool call and its duration appear as they run, and the final `■ END` line reports the result status, integrity check, and file count.*
+*Live view (served in the browser on `127.0.0.1`, or in a terminal with `node tools/watch.mjs T-0001`): Gemini narrates what it is about to do (`💬`), each tool call and its duration appear as they run, and the final `■ END` line reports the result status, integrity check, and file count.*
 
 > **Is this allowed by Google?** The bridge only runs the **official, unmodified `agy` CLI in headless mode
 > (`agy -p`)**, called as a subagent from another agent, which is exactly what Google's Antigravity terms and FAQ list
@@ -41,7 +41,7 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
    signing in to Google in the browser.
 2. Quit Claude Desktop completely (also from the tray) and open it again.
 3. Ask Claude: *"Read CLAUDE.md in &lt;this folder&gt; and delegate task T-0001 to Gemini."*
-   To watch Gemini live, in a terminal: `node tools/watch.mjs`.
+   By default, the bridge serves a styled live view on `127.0.0.1` and Claude opens its URL in the app's browser panel (or shares it for your browser); you can also watch in a terminal with `node tools/watch.mjs`.
 
 You only need **Claude Desktop** (or another MCP client) installed and signed in beforehand. To switch Google accounts
 later without re-running the wizard, use `gemini-account.cmd` (Windows) or `agy logout` / `agy login`; re-running the
@@ -50,7 +50,7 @@ wizard keeps your existing configuration by default.
 ## How it works
 
 1. Claude writes `work/board/tasks/T-NNNN.md`: goal, deliverables, acceptance criteria, checks to run, limits.
-2. Claude calls `gemini_delegate_task`. The bridge launches `agy -p` in the background and returns at once.
+2. Claude calls `gemini_delegate_task`. The bridge launches `agy -p` in the background and returns at once with a local `Live view: http://127.0.0.1:<port>/T-NNNN` URL (openable in Claude Desktop's browser panel or any browser, streaming updates via SSE; `node tools/watch.mjs` is the colored terminal alternative).
 3. Gemini does the work and writes `work/board/results/T-NNNN.md`.
 4. Claude reviews (re-running the key checks itself) and writes `work/board/reviews/T-NNNN.md`: approved, or changes for
    a new round (max. 3). Each round's note and previous result are kept in `work/board/rounds/`.
@@ -75,7 +75,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | Script | What it does |
 |---|---|
 | `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
-| `tools/watch.mjs [T-NNNN]` | Live view of what Gemini is doing, for a terminal: shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
+| `tools/watch.mjs [T-NNNN]` | Colored live view of what Gemini is doing, for a terminal (respects `NO_COLOR` and disables color when piped): shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` | Creates `board/tasks/T-NNNN.md` from `board/templates/task.md` with the next free number across the workspace (never overwrites). |
 | `tools/board.mjs [--check]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers). |
 | `tools/worktree.mjs T-NNNN <diff\|merge\|discard> [--yes]` | Inspect (`diff`, including untracked files), squash-merge into the project (`merge`, staged for Claude to commit), or discard (`discard --yes`) the git worktree of an isolated task. |
@@ -152,6 +152,8 @@ optional):
 | `AGY_QUOTA_CHECK` | `1` (on) | `1` runs `agy usage` before delegating to show remaining quota, warn when low, and block at 0%; `0` skips the check (saves ~1–2 s per delegation) |
 | `AGY_QUOTA_WARN` | `15` | Low-quota warning threshold (0–100%). Delegating below this percentage adds a `Note:` warning (and suggests lowering effort on `xhigh`) |
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
+| `BRIDGE_LIVE_VIEW` | `1` (on) | `1` starts a local `127.0.0.1` HTTP/SSE live view server on first delegation and adds `Live view: http://127.0.0.1:<port>/T-NNNN` to `gemini_delegate_task` (and while running in `gemini_status` / `gemini_wait`); `0` disables it |
+| `BRIDGE_LIVE_PORT` | auto (OS-chosen free port) | Fixed port on `127.0.0.1` for the live view server; leave empty when running multiple Claude Desktop instances so each process gets its own free port |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |

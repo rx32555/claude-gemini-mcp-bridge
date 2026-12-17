@@ -224,6 +224,12 @@ export function worktreeLine(d) {
   return `   worktree: ${w.dir} · branch ${w.branch}${shortBase ? ` from ${shortBase}` : ""}`;
 }
 
+// Local browser live-view URL line while a task is running, if the bridge's live view server is active.
+export function liveViewLine(d) {
+  if (!d?.live_url) return "";
+  return `   live view: ${d.live_url}`;
+}
+
 // Changed-files summary lines (shared by gemini_status, wait.mjs, and gemini_wait).
 export function fileLines(a, { noDataLine = false } = {}) {
   if (!a) {
@@ -355,6 +361,7 @@ export function formatStillRunning(task_id, d, { waitSeconds, boardDir = BOARD, 
     worktreeLine(d),
     usageLine(d),
     quotaBeforeLine(d),
+    liveViewLine(d),
     progress || "   progress: waiting for first step...",
     `   Call gemini_wait("${task_id}") again to keep waiting.`,
   ]
@@ -369,13 +376,16 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
   const running = d.status === "running";
   // statusText is only for display: d may be the live object in `jobs` and is not modified.
   let statusText = d.status;
+  let stale = false;
   if (running && !inMemory) {
     // Launched by another bridge process: still running while within its time limit.
     const minutes = (Date.now() - Date.parse(d.started)) / 60000;
-    statusText =
-      minutes < (d.minutes ?? defaultMinutes) + 2
-        ? "running (launched from another bridge instance)"
-        : "unknown (the bridge restarted during the run)";
+    if (minutes < (d.minutes ?? defaultMinutes) + 2) {
+      statusText = "running (launched from another bridge instance)";
+    } else {
+      statusText = "unknown (the bridge restarted during the run)";
+      stale = true;
+    }
   }
   if (running && result === "yes") statusText += " · result ready, closing (agy is finishing its reply)";
   const progress = running ? liveProgress(task_id, { logsDir }) : "";
@@ -386,6 +396,7 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
     d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
     usageLine(d),
     quotaBeforeLine(d),
+    running && !stale ? liveViewLine(d) : "",
     ...fileLines(d.files),
     progress,
     d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",

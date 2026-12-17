@@ -14,14 +14,19 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
    checkable acceptance criteria, the checks Gemini must run, and limits, and run `node tools/board.mjs --check` to catch
    header typos or missing sections before delegating.
 2. Call `gemini_delegate_task` (MCP server `gemini`). It returns at once.
-3. **Do not poll `gemini_status` in a loop** (it spends tokens):
-   - **With a terminal** (Claude Code or Claude Desktop's Code tab): run `node tools/wait.mjs T-NNNN` in the background;
-     it returns when Gemini finishes, with the status, the round, the files changed and any warning.
-   - **Without a terminal** (e.g. Claude Desktop chat): call `gemini_wait` (`task_id`, optional `seconds`, max 50). It
-     waits inside the server and returns either the final report or a "still running" progress update; call it again
-     until Gemini finishes.
-   For the user to follow along, `node tools/watch.mjs T-NNNN` in a terminal shows the live progress. If you really must
-   look mid-run, one `gemini_status` (it includes the last 5 steps), no more than once every 40 s.
+3. **Show the live view and do not poll `gemini_status` in a loop** (polling spends tokens):
+   - **By default, open the live view for the user**: right after delegating, open the `Live view:` URL from
+     `gemini_delegate_task`'s reply in the app's browser panel so the user can follow Gemini in real time (if there is no
+     browser panel in your client, give the URL to the user to open in their browser). `node tools/watch.mjs T-NNNN` in a
+     terminal remains available as an alternative.
+   - **Wait without polling**:
+     - **With a terminal** (Claude Code or Claude Desktop's Code tab): run `node tools/wait.mjs T-NNNN` in the background;
+       it returns when Gemini finishes, with the status, the round, the files changed and any warning.
+     - **Without a terminal** (e.g. Claude Desktop chat): call `gemini_wait` (`task_id`, optional `seconds`, max 50). It
+       waits inside the server and returns either the final report or a "still running" progress update; call it again
+       until Gemini finishes.
+   If you really must look mid-run, one `gemini_status` (it includes the last 5 steps and the live view URL), no more
+   than once every 40 s.
 4. Review: read the result, look at the diff (for `isolation: worktree`, run `node tools/worktree.mjs T-NNNN diff`, which
    includes new untracked files) and **re-run the key checks yourself**. What Gemini's result says is its
    own account until you verify it. Look at the files changed: ⚠ outside Deliverables (may be your own parallel work) and

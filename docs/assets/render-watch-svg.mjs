@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { COLORS, classifyLine, splitLiveLine } from "../../tools/live-format.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const INPUT_PATH = path.join(DIR, "watch-sample.txt");
@@ -21,23 +22,6 @@ const PAD_X = 20;
 const TITLE_BAR_H = 36;
 const PAD_TOP = 16;
 const PAD_BOTTOM = 18;
-
-const COLORS = {
-  bg: "#0d1117",
-  titleBar: "#161b22",
-  border: "#30363d",
-  titleText: "#8b949e",
-  dotRed: "#ff5f56",
-  dotYellow: "#ffbd2e",
-  dotGreen: "#27c93f",
-  time: "#6e7681",
-  header: "#79c0ff",
-  narration: "#f2cc60",
-  thought: "#8b949e",
-  tool: "#e6edf3",
-  done: "#8b949e",
-  end: "#3fb950",
-};
 
 function escapeXml(str) {
   return str
@@ -73,18 +57,6 @@ function truncateLine(line, maxCols) {
   return `${out}\u2026`;
 }
 
-function classifyLine(line, index) {
-  if (index === 0) return "header";
-  const m = /^(\d{2}:\d{2}:\d{2}\s{2})(.*)$/.exec(line);
-  const body = m ? m[2] : line;
-  if (body.startsWith("💬")) return "narration";
-  if (body.startsWith("· thought")) return "thought";
-  if (body.startsWith("> ")) return "tool";
-  if (body.startsWith("  done")) return "done";
-  if (body.startsWith("■ END")) return "end";
-  return "tool";
-}
-
 function renderLine(rawLine, index, y) {
   const line = truncateLine(rawLine, MAX_COLS);
   const kind = classifyLine(line, index);
@@ -93,16 +65,13 @@ function renderLine(rawLine, index, y) {
     return `    <text x="${PAD_X}" y="${y}" fill="${COLORS.header}" font-weight="600" xml:space="preserve">${escapeXml(line)}</text>`;
   }
 
-  const m = /^(\d{2}:\d{2}:\d{2}\s{2})(.*)$/.exec(line);
-  if (m) {
-    const [, timePart, rest] = m;
-    const fill = COLORS[kind] || COLORS.tool;
-    const weight = kind === "narration" || kind === "end" ? ' font-weight="600"' : "";
+  const { time: timePart, body: rest } = splitLiveLine(line);
+  const fill = COLORS[kind] || COLORS.tool;
+  const weight = kind === "narration" || kind === "end" || kind === "error" ? ' font-weight="600"' : "";
+  if (timePart) {
     return `    <text x="${PAD_X}" y="${y}" xml:space="preserve"><tspan fill="${COLORS.time}">${escapeXml(timePart)}</tspan><tspan fill="${fill}"${weight}>${escapeXml(rest)}</tspan></text>`;
   }
 
-  const fill = COLORS[kind] || COLORS.tool;
-  const weight = kind === "narration" || kind === "end" ? ' font-weight="600"' : "";
   return `    <text x="${PAD_X}" y="${y}" fill="${fill}"${weight} xml:space="preserve">${escapeXml(line)}</text>`;
 }
 

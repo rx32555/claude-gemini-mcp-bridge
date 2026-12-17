@@ -157,6 +157,17 @@ Things learned while building and using the bridge. Versions matter: these were 
 - **Integrity fingerprint on worktrees**: a linked worktree's `.git` is a file pointing to the repo's common git dir, so
   `tools/bridge.mjs` hashes both that `.git` file and `hooks/` + `config` under `--git-common-dir`.
 
+## Live view server (`127.0.0.1`)
+
+- **Lazy startup and multi-instance isolation**: in `gemini` mode, the bridge starts a lightweight `node:http` server (`tools/live-server.mjs`) lazily on the first `gemini_delegate_task` call (not when the MCP server boots) and keeps it running for the lifetime of that bridge process (calling `server.unref()` and closing active streams on shutdown). Because Claude Desktop starts one bridge process per instance, the port defaults to `0` (an OS-assigned free ephemeral port) so parallel instances never collide. Set `BRIDGE_LIVE_PORT` to pin a port, or `BRIDGE_LIVE_VIEW=0` to turn the server off completely. If binding fails (for example, a pinned port is already in use), delegation still proceeds and includes a `Note:` explaining why the live view could not start.
+- **Routes and streaming**:
+  - `GET /` lists all tasks that have a `T-NNNN.live.txt` file in `work/board/logs/`, most recent first, with links and current status.
+  - `GET /T-NNNN` serves a self-contained dark-themed HTML page (zero external resources, strict per-response nonce `Content-Security-Policy` with `default-src 'none'`, all log text HTML-escaped) styled after `docs/assets/watch.svg`, with line wrapping, auto-scroll that pauses when the user scrolls up and resumes at the bottom, a live `running` / `finished` badge, and the final model and token counts.
+  - `GET /T-NNNN/events` streams Server-Sent Events (`text/event-stream`): first every existing line from `T-NNNN.live.txt`, then new lines as they arrive (watched via `fs.watch` plus a 200 ms polling fallback for platforms and sync folders where file events coalesce), and a final `end` event with model and usage once `T-NNNN.state.json` leaves `running` (the bridge appends `■ END` to the live file before saving the finished state so readers never miss the closing line).
+  - Only `GET` is accepted (`405 Method Not Allowed` otherwise); task IDs are validated strictly against `^T-\d{4}$`; arbitrary files are never served (`404` for everything else).
+- **Why `127.0.0.1` only**: live task logs contain local file paths, shell commands, and progress snippets from the user's projects. Binding strictly to `127.0.0.1` (never `0.0.0.0` or `::`) guarantees the page is reachable only from the same machine and never exposed on the local network.
+- **Shared formatting**: `tools/live-format.mjs` holds the line classification (header, `💬`, `· thought`, `> tool`, `done`, `ERROR`, `■ END`) and color palette shared by the browser page, `tools/watch.mjs` (ANSI terminal colors respecting `NO_COLOR` and disabled when stdout is not a TTY), and `docs/assets/render-watch-svg.mjs`.
+
 ## Tests without quota
 
 - `npm test` runs `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` (`npm run test:cycle` and
