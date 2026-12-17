@@ -78,7 +78,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
 | `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, worktree isolation and `tools/worktree.mjs`, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
-| `tools/setup-test.mjs` | Isolated tests for `setup.mjs` (`npm run test:setup`) in a temp folder: fresh install, preserving custom config under `--yes`, Claude Desktop deduplication across aliases/links, and foreign server handling. |
+| `tools/setup-test.mjs` | Isolated tests for `setup.mjs` (`npm run test:setup`) in a temp folder: fresh install, preserving custom config under `--yes`, Claude Desktop deduplication across aliases/links, foreign server handling, and `setup.mjs --update` against local bare remotes. |
 | `tools/fake-agy.mjs` | Offline test double for `agy` driven by a scenario JSON file (`FAKE_AGY_SCENARIO`). Never uses the network. |
 | `gemini-account.cmd` | Windows menu to sign in, sign out or switch the Google account `agy` uses (and so the bridge), and to see the current account and remaining quota. English, or Spanish on a Spanish-region Windows (`BRIDGE_LANG=en\|es` forces one). Elsewhere: `agy login`, `agy logout`, `agy login --status`, `agy usage`. |
 
@@ -169,11 +169,37 @@ By default your tasks live in `work/` inside this repository (git-ignored). If y
 protocol in your own language or add your own rules, point the bridge to a workspace folder in **your own repository**
 (`setup.mjs` asks for it, or set `BRIDGE_WORK_DIR`). The setup copies `PROTOCOL.md` and the templates there only if they
 are missing; from then on they are yours to edit (keep the header field names and the `## Deliverables` heading, which
-the bridge reads). This repository then stays an unmodified copy of the tool: update it with `git pull` and `npm ci`,
-and restart your MCP client.
+the bridge reads). This repository then stays an unmodified copy of the tool: update it safely with `node setup.mjs --update`
+(see [Updating](#updating)).
 
 Keep the per-project environment next to it (`BRIDGE_PROJECTS_CONFIG`), outside the workspace, so Gemini cannot change
 it, and list your own rules files and your repo's `.git/hooks` and `.git/config` in `BRIDGE_PROTECT`.
+
+## Updating
+
+To bring in a new release from git without losing your settings, run from this folder:
+
+```bash
+node setup.mjs --update
+```
+
+(`setup.cmd --update` on Windows, `bash setup.sh --update` on macOS/Linux; add `--yes` to skip confirmation.)
+
+It fetches `origin`, shows the version change and the new sections of [`CHANGELOG.md`](CHANGELOG.md), asks for
+confirmation, fast-forwards cleanly (refusing if tracked files have uncommitted changes or local commits diverged), runs
+`npm ci` only when `package-lock.json` changed, and finishes with `tools/selftest.mjs`.
+
+- **What it preserves**: it never runs the install prompts and never touches `config/mcp-servers.json`,
+  `config/claude-desktop.snippet.json`, `config/projects.json`, `.agents/mcp_config.json`, or your workspace (`work/` or
+  `BRIDGE_WORK_DIR`). If you use a separate `BRIDGE_WORK_DIR` and `work/PROTOCOL.md` or `work/board/templates/` changed,
+  it lists which files to review.
+- **After updating**: quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the
+  new version. On Windows, if `npm ci` fails with `EBUSY`/`EPERM` because Claude Desktop has files in `node_modules`
+  open, close Claude Desktop completely and run `npm ci` / `--update` again.
+- **Downloaded as a ZIP (no git)**: `--update` prints the manual steps to replace the repository files while keeping
+  your `config/` files and workspace.
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
 
 ## Requirements
 
@@ -191,7 +217,7 @@ The setup installs the rest when it is missing, **asking first** and always with
 | Google Antigravity CLI (`agy`) | Gemini itself; sign in with **your own** account | Google's installer ([docs](https://antigravity.google/docs/cli)): `irm https://antigravity.google/cli/install.ps1 \| iex` (Windows), `curl -fsSL https://antigravity.google/cli/install.sh \| bash` (macOS/Linux), then `agy login`. Tested with 1.5.30 and 1.5.31 |
 | Claude Code CLI (`claude`) | Only for the reverse direction (Antigravity → Claude); needs a paid Claude plan or a Console account | Optional, off by default. Anthropic's installer ([docs](https://code.claude.com/docs/en/setup)): `irm https://claude.ai/install.ps1 \| iex` / `curl -fsSL https://claude.ai/install.sh \| bash` |
 
-Setup options: `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
+Setup options: `--update` (fetch and fast-forward to a new release without touching config), `--timeout=N` (seconds to wait for each answer, default 10; `0` waits forever), `--yes` (accept every
 default at once, without waiting; it does not sign you in), `--interactive` (ask even if the input is not a terminal), `--no-tools` (only detect
 git, agy and claude, never install them), `--no-install` (skip npm), `--no-desktop`, `--no-claude-code`, `--no-sample`,
 `--no-test`.

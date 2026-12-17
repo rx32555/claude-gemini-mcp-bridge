@@ -96,7 +96,14 @@ function listBackups(dir) {
 function runGit(dir, args) {
   const r = spawnSync("git", args, { cwd: dir, encoding: "utf8", windowsHide: true });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${dir}: ${r.stderr || r.stdout}`);
+  return r.stdout;
 }
+
+function gitCommit(dir, message) {
+  runGit(dir, ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message]);
+}
+
+const PKG_VERSION = readJson(path.join(ROOT, "package.json")).version;
 
 const tmpBase = fs.realpathSync.native(fs.mkdtempSync(path.join(TMP_ROOT, "bridge-setup-test-")));
 assertUnderTmp("tmpBase", tmpBase, TMP_ROOT);
@@ -203,6 +210,125 @@ function runSetup(ctx, { extraArgs = [], input = undefined } = {}) {
   });
 }
 
+function makeTempUpdatePair(caseName, { withLock = false } = {}) {
+  const caseDir = path.join(tmpBase, caseName);
+  const bareDir = path.join(caseDir, "origin.git");
+  const seedDir = path.join(caseDir, "seed");
+  const repoDir = path.join(caseDir, "clone");
+  const fakeHome = path.join(caseDir, "home");
+  const fakeAppData = path.join(caseDir, "appdata");
+  const fakeLocalAppData = path.join(caseDir, "localappdata");
+  const fakeAgy = path.join(caseDir, "__nonexistent-agy__");
+  const fakeClaude = path.join(caseDir, "__nonexistent-claude__");
+  const desktopFile = desktopConfigPath(fakeAppData, fakeHome);
+
+  for (const [label, p] of [
+    ["caseDir", caseDir],
+    ["bareDir", bareDir],
+    ["seedDir", seedDir],
+    ["repoDir", repoDir],
+    ["fakeHome", fakeHome],
+    ["fakeAppData", fakeAppData],
+    ["fakeLocalAppData", fakeLocalAppData],
+    ["fakeAgy", fakeAgy],
+    ["fakeClaude", fakeClaude],
+    ["desktopFile", desktopFile],
+  ]) {
+    assertUnderTmp(label, p, tmpBase);
+  }
+
+  fs.mkdirSync(bareDir, { recursive: true });
+  fs.mkdirSync(seedDir, { recursive: true });
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(fakeAppData, { recursive: true });
+  fs.mkdirSync(fakeLocalAppData, { recursive: true });
+
+  runGit(bareDir, ["init", "--bare", "-q"]);
+  runGit(seedDir, ["init", "-q", "-b", "main"]);
+
+  fs.copyFileSync(path.join(ROOT, "setup.mjs"), path.join(seedDir, "setup.mjs"));
+  fs.copyFileSync(path.join(ROOT, "package.json"), path.join(seedDir, "package.json"));
+  fs.copyFileSync(path.join(ROOT, "CHANGELOG.md"), path.join(seedDir, "CHANGELOG.md"));
+  fs.copyFileSync(path.join(ROOT, "README.md"), path.join(seedDir, "README.md"));
+  fs.copyFileSync(path.join(ROOT, ".gitignore"), path.join(seedDir, ".gitignore"));
+  fs.cpSync(path.join(ROOT, "tools"), path.join(seedDir, "tools"), { recursive: true });
+
+  for (const sub of ["tasks", "results", "reviews", "rounds"]) {
+    fs.mkdirSync(path.join(seedDir, "work", "board", sub), { recursive: true });
+    fs.writeFileSync(path.join(seedDir, "work", "board", sub, ".gitkeep"), "", "utf8");
+  }
+  fs.mkdirSync(path.join(seedDir, "work", "projects"), { recursive: true });
+  fs.writeFileSync(path.join(seedDir, "work", "projects", ".gitkeep"), "", "utf8");
+  fs.mkdirSync(path.join(seedDir, "work", "board", "templates"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "work", "PROTOCOL.md"), path.join(seedDir, "work", "PROTOCOL.md"));
+  for (const tpl of fs.readdirSync(path.join(ROOT, "work", "board", "templates"))) {
+    fs.copyFileSync(path.join(ROOT, "work", "board", "templates", tpl), path.join(seedDir, "work", "board", "templates", tpl));
+  }
+  if (withLock) {
+    writeJson(path.join(seedDir, "package-lock.json"), { name: "claude-gemini-mcp-bridge", version: PKG_VERSION, lockfileVersion: 3 });
+  }
+
+  runGit(seedDir, ["add", "."]);
+  gitCommit(seedDir, `Release ${PKG_VERSION}`);
+  runGit(seedDir, ["remote", "add", "origin", bareDir]);
+  runGit(seedDir, ["push", "-q", "-u", "origin", "main"]);
+  runGit(bareDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  runGit(caseDir, ["clone", "-q", bareDir, repoDir]);
+
+  const nmLink = path.join(repoDir, "node_modules");
+  fs.symlinkSync(path.join(ROOT, "node_modules"), nmLink, WIN ? "junction" : "dir");
+  linksToUnlink.push(nmLink);
+
+  return { caseDir, bareDir, seedDir, repoDir, fakeHome, fakeAppData, fakeLocalAppData, fakeAgy, fakeClaude, desktopFile };
+}
+
+function runUpdate(ctx, { extraArgs = ["--yes"], input = undefined } = {}) {
+  const setupScript = path.join(ctx.repoDir, "setup.mjs");
+  assertUnderTmp("setupScript", setupScript, tmpBase);
+  assertUnderTmp("APPDATA", ctx.fakeAppData, tmpBase);
+  assertUnderTmp("LOCALAPPDATA", ctx.fakeLocalAppData, tmpBase);
+  assertUnderTmp("HOME", ctx.fakeHome, tmpBase);
+
+  const env = {
+    ...process.env,
+    PATH: sanitizePath(process.env.PATH),
+    APPDATA: ctx.fakeAppData,
+    LOCALAPPDATA: ctx.fakeLocalAppData,
+    HOME: ctx.fakeHome,
+    USERPROFILE: ctx.fakeHome,
+    AGY_PATH: ctx.fakeAgy,
+    CLAUDE_PATH: ctx.fakeClaude,
+    BRIDGE_DEPTH: "0",
+  };
+  return spawnSync(process.execPath, [setupScript, "--update", ...extraArgs], {
+    cwd: ctx.repoDir,
+    env,
+    input,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 45000,
+  });
+}
+
+function bumpSeedRelease(seedDir, { newVersion, changelogEntry, extraEdits = null, commitMsg = `Release ${newVersion}` }) {
+  const pkgPath = path.join(seedDir, "package.json");
+  const pkg = readJson(pkgPath);
+  pkg.version = newVersion;
+  writeJson(pkgPath, pkg);
+  if (changelogEntry) {
+    const clPath = path.join(seedDir, "CHANGELOG.md");
+    const prev = fs.readFileSync(clPath, "utf8");
+    const next = prev.replace(/^## \[/m, `${changelogEntry.trim()}\n\n## [`);
+    fs.writeFileSync(clPath, next, "utf8");
+  }
+  if (extraEdits) extraEdits(seedDir);
+  runGit(seedDir, ["add", "."]);
+  gitCommit(seedDir, commitMsg);
+  runGit(seedDir, ["push", "-q", "origin", "main"]);
+  return runGit(seedDir, ["rev-parse", "HEAD"]).trim();
+}
+
 async function runCheck(label, fn) {
   try {
     const detail = await fn();
@@ -234,10 +360,11 @@ async function cleanup() {
 
 try {
   // 1. Fresh install (no prior config) writes expected config files identically to factory behavior
-  await runCheck("[1/5] fresh install (no prior config) writes expected config files", async () => {
+  await runCheck("[1/13] fresh install (no prior config) writes expected config files and shows version", async () => {
     const ctx = makeTempRepo("case1-fresh");
     const r = runSetup(ctx);
     assert.equal(r.status, 0, `setup.mjs exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stdout.includes(`v${PKG_VERSION}`), `setup header should include v${PKG_VERSION}:\n${r.stdout}`);
 
     const mcpFile = path.join(ctx.repoDir, "config", "mcp-servers.json");
     const snippetFile = path.join(ctx.repoDir, "config", "claude-desktop.snippet.json");
@@ -273,7 +400,7 @@ try {
   });
 
   // 2. Existing non-default config with --yes changes nothing (identical bytes, no .bak)
-  await runCheck("[2/5] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
+  await runCheck("[2/13] existing non-default config with --yes leaves every file unchanged (no .bak)", async () => {
     const ctx = makeTempRepo("case2-existing", { withGit: true });
     const customWork = path.join(ctx.caseDir, "my-custom-work");
     const customProjectsConfig = path.join(ctx.caseDir, "my-projects.json");
@@ -347,7 +474,7 @@ try {
   });
 
   // 3. Claude Desktop already has this bridge as "myboard" and "gemini" via a linked path + a foreign server
-  await runCheck("[3/5] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
+  await runCheck("[3/13] Claude Desktop with bridge as 'myboard' & 'gemini' via linked path adds no duplicates", async () => {
     const ctx = makeTempRepo("case3-desktop-alias", { withGit: true });
     // Pre-create work/board and work/projects so file-identity checks resolve both paths to the same directories.
     fs.mkdirSync(path.join(ctx.repoDir, "work", "board"), { recursive: true });
@@ -396,7 +523,7 @@ try {
   });
 
   // 4. Foreign server named "gemini" -> bridge adds itself as "gemini-bridge"
-  await runCheck("[4/5] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
+  await runCheck("[4/13] foreign 'gemini' server in Claude Desktop registers bridge as 'gemini-bridge'", async () => {
     const ctx = makeTempRepo("case4-foreign-gemini", { withGit: true });
     const foreignGemini = { command: "unrelated-gemini-cli", args: ["--serve"] };
     writeJson(ctx.desktopFile, { mcpServers: { gemini: foreignGemini } });
@@ -419,7 +546,7 @@ try {
   });
 
   // 5. Interactive edit preserves unknown env vars, declines workspace switch, backs up only changed files, updates Desktop in place
-  await runCheck("[5/5] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
+  await runCheck("[5/13] interactive edit preserves unknown vars, guards workspace switch, writes .bak, updates Desktop in place", async () => {
     const ctx = makeTempRepo("case5-interactive", { withGit: true });
     const customWork = path.join(ctx.caseDir, "custom-work");
     const attemptedWork = path.join(ctx.caseDir, "attempted-other-work");
@@ -537,6 +664,237 @@ try {
     assert.equal(updatedDesktop.mcpServers["my-gemini"].env.INVENTED_VAR, "still-here", "my-gemini should keep custom var");
     assert.equal(listBackups(path.dirname(ctx.desktopFile)).length, 1, "desktop config should be backed up once");
     return "unknown vars preserved, workspace switch declined, .bak created, my-gemini updated in place";
+  });
+
+  // 6. Visible bridge version in bridge.mjs startup stderr and empty gemini_status
+  await runCheck("[6/13] bridge.mjs startup stderr and empty gemini_status show version from package.json", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const ctx = makeTempRepo("case6-version");
+    const emptyWork = path.join(ctx.caseDir, "empty-work");
+    fs.mkdirSync(path.join(emptyWork, "board", "logs"), { recursive: true });
+
+    const stderrChunks = [];
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+      env: {
+        ...process.env,
+        PATH: sanitizePath(process.env.PATH),
+        BRIDGE_WORK_DIR: emptyWork,
+        BRIDGE_DEPTH: "0",
+        AGY_PATH: ctx.fakeAgy,
+        CLAUDE_PATH: ctx.fakeClaude,
+      },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "setup-test-version", version: "1.0.0" });
+    transport.stderr?.on("data", (chunk) => stderrChunks.push(chunk.toString("utf8")));
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({ name: "gemini_status", arguments: {} });
+      const statusText = res.content?.[0]?.text ?? "";
+      assert.ok(statusText.includes(`bridge ${PKG_VERSION}`), `gemini_status should mention bridge ${PKG_VERSION}: ${statusText}`);
+    } finally {
+      await client.close().catch(() => {});
+    }
+    const stderrText = stderrChunks.join("");
+    assert.ok(stderrText.includes(`bridge ${PKG_VERSION}`), `bridge stderr should mention bridge ${PKG_VERSION}: ${stderrText}`);
+    return `stderr and gemini_status report bridge ${PKG_VERSION}`;
+  });
+
+  // 7. --update when already up to date reports up to date without modifying HEAD or files
+  await runCheck("[7/13] --update reports up to date without changes when remote has no new commits", async () => {
+    const ctx = makeTempUpdatePair("case7-uptodate");
+    const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+
+    const r = runUpdate(ctx);
+    assert.equal(r.status, 0, `setup.mjs --update exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, /up to date/i, `expected "up to date" message:\n${r.stdout}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), beforeHead, "HEAD must not change");
+    return `up to date at v${PKG_VERSION}, HEAD unchanged`;
+  });
+
+  // 8. --update shows new version & CHANGELOG section, respects cancel, then fast-forwards and runs selftest
+  await runCheck("[8/13] --update previews new version + CHANGELOG, fast-forwards, runs selftest, reminds restart", async () => {
+    const ctx = makeTempUpdatePair("case8-advance");
+    const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+    const newHead = bumpSeedRelease(ctx.seedDir, {
+      newVersion: "1.2.0",
+      changelogEntry: [
+        "## [1.2.0] - 2026-12-20",
+        "",
+        "### Added",
+        "- Sample shiny feature for update test.",
+      ].join("\n"),
+    });
+
+    // First decline interactively: HEAD and package.json must stay at old version.
+    const cancel = runUpdate(ctx, { extraArgs: ["--interactive", "--timeout=0"], input: "n\n" });
+    assert.equal(cancel.status, 0, `cancelled update exited ${cancel.status}:\n${cancel.stdout}\n${cancel.stderr}`);
+    assert.ok(cancel.stdout.includes(`${PKG_VERSION} → 1.2.0`), `missing version transition:\n${cancel.stdout}`);
+    assert.ok(cancel.stdout.includes("Sample shiny feature for update test."), `missing new changelog entry:\n${cancel.stdout}`);
+    assert.ok(!cancel.stdout.includes(`## [${PKG_VERSION}]`), `should not show already-installed version section:\n${cancel.stdout}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), beforeHead, "declined update must not advance HEAD");
+
+    // Now accept with --yes (without --no-test so selftest.mjs actually runs).
+    const r = runUpdate(ctx, { extraArgs: ["--yes"] });
+    assert.equal(r.status, 0, `setup.mjs --update exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stdout.includes(`${PKG_VERSION} → 1.2.0`), `missing version transition:\n${r.stdout}`);
+    assert.ok(r.stdout.includes("Sample shiny feature for update test."), `missing new changelog entry:\n${r.stdout}`);
+    assert.match(r.stdout, /All checks passed/i, `expected selftest.mjs to run and pass:\n${r.stdout}`);
+    assert.match(r.stdout, /Quit Claude Desktop completely/i, `expected Claude Desktop restart reminder:\n${r.stdout}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), newHead, "HEAD should match remote");
+    assert.equal(readJson(path.join(ctx.repoDir, "package.json")).version, "1.2.0", "package.json should be updated to 1.2.0");
+    return `${PKG_VERSION} → 1.2.0, changelog shown, selftest passed`;
+  });
+
+  // 9. --update preserves config/mcp-servers.json and config/projects.json and warns on external BRIDGE_WORK_DIR
+  await runCheck("[9/13] --update leaves config intact and warns external BRIDGE_WORK_DIR when PROTOCOL/templates change", async () => {
+    const ctx = makeTempUpdatePair("case9-config-intact");
+    const extWork = path.join(ctx.caseDir, "external-work");
+    fs.mkdirSync(path.join(extWork, "board", "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(extWork, "board", "results"), { recursive: true });
+    fs.mkdirSync(path.join(extWork, "board", "reviews"), { recursive: true });
+    fs.mkdirSync(path.join(extWork, "projects"), { recursive: true });
+    const extProto = path.join(extWork, "PROTOCOL.md");
+    fs.writeFileSync(extProto, "# My custom protocol\n", "utf8");
+
+    const mcpFile = path.join(ctx.repoDir, "config", "mcp-servers.json");
+    const snippetFile = path.join(ctx.repoDir, "config", "claude-desktop.snippet.json");
+    const projectsFile = path.join(ctx.repoDir, "config", "projects.json");
+    const agentsFile = path.join(ctx.repoDir, ".agents", "mcp_config.json");
+
+    writeJson(mcpFile, {
+      mcpServers: {
+        board: {
+          command: process.execPath,
+          args: [
+            path.join(ctx.repoDir, "node_modules", "@modelcontextprotocol", "server-filesystem", "dist", "index.js"),
+            path.join(extWork, "board"),
+            path.join(extWork, "projects"),
+          ],
+        },
+        gemini: {
+          command: process.execPath,
+          args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "gemini"],
+          env: { AGY_MODE: "auto", AGY_MINUTES: "30", BRIDGE_WORK_DIR: extWork, CUSTOM_FLAG: "keep-me" },
+        },
+        claude: {
+          command: process.execPath,
+          args: [path.join(ctx.repoDir, "tools", "bridge.mjs"), "claude"],
+          env: { CLAUDE_MINUTES: "10", BRIDGE_WORK_DIR: extWork },
+        },
+      },
+    });
+    writeJson(snippetFile, { mcpServers: { gemini: { custom: true } } });
+    writeJson(projectsFile, { projects: { alpha: { minutes: 15, env: { FOO: "bar" } } } });
+    writeJson(agentsFile, { mcpServers: { claude: { custom: true } } });
+
+    const before = new Map(
+      [mcpFile, snippetFile, projectsFile, agentsFile, extProto].map((f) => [f, fs.readFileSync(f, "utf8")])
+    );
+
+    bumpSeedRelease(ctx.seedDir, {
+      newVersion: "1.2.0",
+      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Updated protocol and task template.",
+      extraEdits: (dir) => {
+        fs.appendFileSync(path.join(dir, "work", "PROTOCOL.md"), "\n<!-- updated -->\n", "utf8");
+        fs.appendFileSync(path.join(dir, "work", "board", "templates", "task.md"), "\n<!-- updated -->\n", "utf8");
+      },
+    });
+
+    const r = runUpdate(ctx, { extraArgs: ["--yes"] });
+    assert.equal(r.status, 0, `setup.mjs --update exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
+    for (const [file, content] of before) {
+      assert.equal(fs.readFileSync(file, "utf8"), content, `${path.basename(file)} must stay byte-identical`);
+    }
+    assert.ok(r.stdout.includes("work/PROTOCOL.md"), `expected warning listing work/PROTOCOL.md:\n${r.stdout}`);
+    assert.ok(r.stdout.includes("work/board/templates/task.md"), `expected warning listing task template:\n${r.stdout}`);
+    assert.match(r.stdout, /not updated automatically/i, `expected external workspace warning:\n${r.stdout}`);
+    assert.deepEqual(listBackups(path.join(ctx.repoDir, "config")), [], "no config backups expected");
+    return "config & external PROTOCOL.md byte-identical, workspace notice shown";
+  });
+
+  // 10. --update rejects uncommitted changes in tracked files without touching anything
+  await runCheck("[10/13] --update rejects uncommitted changes in tracked files without touching anything", async () => {
+    const ctx = makeTempUpdatePair("case10-dirty");
+    const beforeHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+    bumpSeedRelease(ctx.seedDir, {
+      newVersion: "1.2.0",
+      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Added\n- Remote change.",
+    });
+
+    const readmePath = path.join(ctx.repoDir, "README.md");
+    const dirtyContent = fs.readFileSync(readmePath, "utf8") + "\n<!-- local edit -->\n";
+    fs.writeFileSync(readmePath, dirtyContent, "utf8");
+
+    const r = runUpdate(ctx);
+    assert.notEqual(r.status, 0, "update must fail when tracked files have uncommitted changes");
+    assert.match(r.stdout + r.stderr, /uncommitted changes/i, `expected uncommitted changes error:\n${r.stdout}\n${r.stderr}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), beforeHead, "HEAD must not change");
+    assert.equal(fs.readFileSync(readmePath, "utf8"), dirtyContent, "local edit must not be touched");
+    return "rejected cleanly, HEAD and local edit intact";
+  });
+
+  // 11. --update rejects diverged branches (local commit + remote commit) without touching anything
+  await runCheck("[11/13] --update rejects diverged branches without touching anything", async () => {
+    const ctx = makeTempUpdatePair("case11-diverged");
+    bumpSeedRelease(ctx.seedDir, {
+      newVersion: "1.2.0",
+      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Added\n- Remote commit.",
+    });
+
+    fs.appendFileSync(path.join(ctx.repoDir, "README.md"), "\n<!-- local commit -->\n", "utf8");
+    runGit(ctx.repoDir, ["add", "README.md"]);
+    gitCommit(ctx.repoDir, "Local diverging commit");
+    const localHead = runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim();
+
+    const r = runUpdate(ctx);
+    assert.notEqual(r.status, 0, "update must fail when branches have diverged");
+    assert.match(r.stdout + r.stderr, /diverged|fast-forward/i, `expected divergence message:\n${r.stdout}\n${r.stderr}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), localHead, "HEAD must stay at local commit");
+    return "rejected diverged branch cleanly, HEAD intact";
+  });
+
+  // 12. --update without git (or without origin remote) prints ZIP manual update message
+  await runCheck("[12/13] --update without git (and git init without origin) prints ZIP update guidance", async () => {
+    const noGit = makeTempRepo("case12-nogit", { withGit: false });
+    const r1 = runUpdate(noGit);
+    assert.notEqual(r1.status, 0, "update must fail without git");
+    assert.match(r1.stdout + r1.stderr, /ZIP/i, `expected ZIP guidance when .git is absent:\n${r1.stdout}`);
+    assert.match(r1.stdout + r1.stderr, /manually/i, `expected manual update steps:\n${r1.stdout}`);
+
+    const noOrigin = makeTempRepo("case12-noorigin", { withGit: true });
+    const r2 = runUpdate(noOrigin);
+    assert.notEqual(r2.status, 0, "update must fail without origin remote");
+    assert.match(r2.stdout + r2.stderr, /origin/i, `expected missing origin message:\n${r2.stdout}`);
+    assert.match(r2.stdout + r2.stderr, /ZIP/i, `expected ZIP guidance when origin is absent:\n${r2.stdout}`);
+    return "both no-.git and no-origin rejected with manual ZIP instructions";
+  });
+
+  // 13. --update announces npm ci when package-lock.json changes (using --no-install to avoid real npm/network)
+  await runCheck("[13/13] --update announces npm ci when package-lock.json changes (--no-install skips real install)", async () => {
+    const ctx = makeTempUpdatePair("case13-lockfile", { withLock: true });
+    const newHead = bumpSeedRelease(ctx.seedDir, {
+      newVersion: "1.2.0",
+      changelogEntry: "## [1.2.0] - 2026-12-20\n\n### Changed\n- Bumped dependency lockfile.",
+      extraEdits: (dir) => {
+        writeJson(path.join(dir, "package-lock.json"), {
+          name: "claude-gemini-mcp-bridge",
+          version: "1.2.0",
+          lockfileVersion: 3,
+          packages: { "": { version: "1.2.0" } },
+        });
+      },
+    });
+
+    const r = runUpdate(ctx, { extraArgs: ["--yes", "--no-install", "--no-test"] });
+    assert.equal(r.status, 0, `setup.mjs --update exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, /package-lock\.json changed.*npm ci/i, `expected npm ci announcement:\n${r.stdout}`);
+    assert.match(r.stdout, /--no-install/i, `expected --no-install skip note:\n${r.stdout}`);
+    assert.equal(runGit(ctx.repoDir, ["rev-parse", "HEAD"]).trim(), newHead, "HEAD should advance");
+    return "announced npm ci for changed package-lock.json without installing";
   });
 } finally {
   await cleanup();

@@ -44,6 +44,16 @@ const ID_RE = /^T-\d{4}$/;
 const MAX_TEXT = 20000;
 const WIN = process.platform === "win32";
 
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8").replace(/^\uFEFF/, ""));
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+const BRIDGE_VERSION = readPackageVersion();
+
 const LOCALAPPDATA = process.env.LOCALAPPDATA ?? "";
 const HOME = os.homedir();
 const AGY =
@@ -1340,7 +1350,7 @@ function registerGemini(server) {
         : fs.existsSync(LOGS)
           ? fs.readdirSync(LOGS).filter((f) => f.endsWith(".state.json")).map((f) => f.replace(".state.json", ""))
           : [];
-      if (!ids.length) return ok("No runs recorded.");
+      if (!ids.length) return ok(`No runs recorded (bridge ${BRIDGE_VERSION}).`);
       const blocks = ids.map((id) => {
         const d = readState(id, LOGS) ?? jobs.get(id);
         const inMemory = Boolean(d && jobs.get(id)?.started === d.started);
@@ -1503,8 +1513,8 @@ if (MODE !== "gemini" && MODE !== "claude") {
   process.exit(2);
 }
 fs.mkdirSync(LOGS, { recursive: true });
-const server = new McpServer({ name: `bridge-${MODE}`, version: "1.0.0" });
+const server = new McpServer({ name: `bridge-${MODE}`, version: BRIDGE_VERSION });
 if (MODE === "gemini") registerGemini(server);
 else registerClaude(server);
 await server.connect(new StdioServerTransport());
-console.error(`[bridge-${MODE}] ready · work=${WORK} · depth=${DEPTH} · exe=${MODE === "gemini" ? AGY : CLAUDE}`);
+console.error(`[bridge-${MODE}] ready · bridge ${BRIDGE_VERSION} · work=${WORK} · depth=${DEPTH} · exe=${MODE === "gemini" ? AGY : CLAUDE}`);

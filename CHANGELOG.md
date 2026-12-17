@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.1.0] - 2026-12-17
+
+### Added
+- Per-task reasoning effort (`effort:` task header or tool argument) swapping the level suffix on `AGY_MODEL`, with model and token usage reported in run states, `gemini_status`, `gemini_wait`, and `tools/wait.mjs`.
+- `gemini-account.cmd`: Windows menu to sign in, sign out, switch the Google account used by `agy`, and view current account and quota (English and Spanish via locale or `BRIDGE_LANG`).
+- Offline test suite (`tools/fake-agy.mjs`, `tools/cycle-test.mjs`, `tools/setup-test.mjs`) run by `npm test` without an account or quota, plus GitHub Actions CI on Ubuntu, macOS, and Windows across Node 20 and 22.
+- `gemini_wait` MCP tool (and shared `tools/outcome.mjs` report formatter) to wait inside the server for clients without a terminal.
+- Live narration in `watch.mjs`, `gemini_status`, and `gemini_wait` showing streamed `text_delta` progress notes (`💬`), controlled by `AGY_NARRATE` (default `1`).
+- Optional git worktree isolation for project tasks (`isolation: worktree` in task header or `config/projects.json`, `BRIDGE_WORKTREES_DIR`, `worktree_links` for ignored folders/files) and `tools/worktree.mjs` (`diff`, squash-`merge`, `discard`).
+- `tools/new-task.mjs` to scaffold the next free task number across the workspace, and `tools/board.mjs --check` (`tools/check-board.mjs`) to validate headers and deliverables, also run automatically on delegation.
+- Pre-delegation Gemini quota check via `agy usage` (`AGY_QUOTA_CHECK`, `AGY_QUOTA_WARN`), blocking at 0% with local reset times and showing clear `⛔ quota exhausted` reports in status and wait outputs.
+- Safe updater (`node setup.mjs --update`) with version and `CHANGELOG.md` preview, fast-forward-only merge, conditional `npm ci`, external workspace notice, and self-test, plus visible bridge version (`bridge 1.1.0`) in `bridge.mjs` stderr, `gemini_status`, and `setup.mjs`.
+
+### Changed
+- `setup.mjs` now detects and preserves existing `config/mcp-servers.json` settings by default, keeps unknown environment variables, previews diffs with `.bak` backups, guards workspace switches, recognizes existing bridge entries in Claude Desktop and Claude Code CLI across aliases/links by file identity instead of duplicating them, and shows the signed-in `agy` account.
+- `gemini_delegate_task` tool description now includes reasoning-effort selection guidance and notes when a task omits `effort:`.
+- `tools/paths.mjs` now also resolves `BRIDGE_WORKTREES_DIR` and `BRIDGE_PROJECTS_ROOT` from `config/mcp-servers.json` for terminal helper scripts, and lets empty environment variables override config file values.
+
+### Fixed
+- Resolved real paths when comparing files changed against git so Windows 8.3 short paths and symlinks match accurately.
+- `tools/mcp-client.mjs` `connect({ local })` always launches the current checkout's `bridge.mjs` (and merges environment variables case-insensitively on Windows), preventing tests from hitting another installed copy of the bridge; `tools/selftest.mjs` now passes when invoked with `BRIDGE_DEPTH=1`, and `bridge.mjs` launches `.mjs`/`.js` `AGY_PATH`/`CLAUDE_PATH` scripts with Node.
+- Preserved error details when `agy` returned an empty `response` string (`""`) with the error only on stderr, and added log fallback when formatting older failed states.
+
+## [1.0.0] - 2026-12-14
+
+### Added
+- Initial release of the Claude ⇄ Gemini MCP bridge (`tools/bridge.mjs` for `gemini` and `claude` modes, plus filesystem `board` server) coordinating through a shared Markdown board (`work/PROTOCOL.md`, `work/board/`).
+- Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
+- Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
+
+[1.1.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/releases/tag/v1.0.0

@@ -4,6 +4,7 @@
 //   node setup.mjs             interactive: Enter accepts each default, and with no answer in 10 s the default is taken,
 //                              so it also runs unattended
 //   node setup.mjs --yes       accept every default without asking or waiting
+//   node setup.mjs --update    safely fetch and fast-forward to a new release, showing version and CHANGELOG changes
 //   --timeout=N                seconds to wait for each answer (default 10; 0 = wait forever)
 //   --interactive              ask even when stdin is not a terminal (e.g. piped input)
 //
@@ -295,7 +296,297 @@ function diffConfigFile(oldConf, newConf) {
   return changes;
 }
 
-console.log("\x1b[1mClaude ⇄ Gemini MCP bridge — setup\x1b[0m");
+function readPackageVersion(rootDir = ROOT) {
+  try {
+    const pkg = readJson(path.join(rootDir, "package.json"));
+    return typeof pkg?.version === "string" && pkg.version.trim() ? pkg.version.trim() : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function parseSemver(v) {
+  const m = String(v ?? "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/i);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] ?? "" };
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre);
+}
+
+// Extracts changelog sections for versions newer than currentVersion (Keep a Changelog format).
+function extractNewChangelog(markdown, currentVersion) {
+  if (!markdown) return "";
+  const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const sections = [];
+  let cur = null;
+  for (const line of lines) {
+    const m = line.match(/^##\s+\[([^\]]+)\](.*)$/);
+    if (m) {
+      if (cur) sections.push(cur);
+      cur = { ver: m[1].trim(), heading: line, body: [] };
+      continue;
+    }
+    if (cur) {
+      if (/^\[[^\]]+\]:\s+\S+/.test(line)) continue;
+      cur.body.push(line);
+    }
+  }
+  if (cur) sections.push(cur);
+
+  const curParsed = parseSemver(currentVersion);
+  const picked = [];
+  for (const sec of sections) {
+    const bodyText = sec.body.join("\n").trim();
+    if (!bodyText) continue;
+    const secParsed = parseSemver(sec.ver);
+    if (curParsed && secParsed) {
+      if (compareSemver(sec.ver, currentVersion) > 0) picked.push(`${sec.heading}\n${bodyText}`);
+    } else if (/^unreleased$/i.test(sec.ver)) {
+      picked.push(`${sec.heading}\n${bodyText}`);
+    } else if (sec.ver === currentVersion) {
+      break;
+    }
+  }
+  return picked.join("\n\n").trim();
+}
+
+function configuredExternalWorkDir() {
+  const defaultWorkPath = path.join(ROOT, "work");
+  let workDir = null;
+  const mcpPath = path.join(ROOT, "config", "mcp-servers.json");
+  if (fs.existsSync(mcpPath)) {
+    try {
+      const parsed = readJson(mcpPath);
+      const s = parsed?.mcpServers ?? {};
+      const gWork = s.gemini?.env?.BRIDGE_WORK_DIR;
+      const cWork = s.claude?.env?.BRIDGE_WORK_DIR;
+      const bArg = s.board?.args?.[1];
+      if (gWork) workDir = path.resolve(gWork);
+      else if (cWork) workDir = path.resolve(cWork);
+      else if (bArg && path.basename(bArg).toLowerCase() === "board") workDir = path.resolve(path.dirname(bArg));
+    } catch {}
+  }
+  if (!workDir && process.env.BRIDGE_WORK_DIR) workDir = path.resolve(process.env.BRIDGE_WORK_DIR);
+  if (!workDir || sameFile(workDir, defaultWorkPath)) return null;
+  return workDir;
+}
+
+function printManualZipUpdateHint() {
+  info("To update a ZIP install manually without losing your configuration:");
+  info("  1. Download the latest release ZIP (or clone with `git clone https://github.com/rx32555/claude-gemini-mcp-bridge.git`).");
+  info("  2. Keep your config files (config/mcp-servers.json, config/claude-desktop.snippet.json,");
+  info("     config/projects.json, .agents/mcp_config.json) and your work/ workspace.");
+  info("  3. Replace the repository files with the new version (or copy your config and work/ into the new folder).");
+  info("  4. Run `npm ci` (or `node setup.mjs`, which keeps your existing configuration) and restart Claude Desktop.");
+}
+
+async function runUpdate(bridgeVersion) {
+  console.log(`\x1b[1mClaude ⇄ Gemini MCP bridge v${bridgeVersion} — update\x1b[0m`);
+  console.log(`Folder: ${ROOT}`);
+  if (!interactive) console.log("(non-interactive: using defaults)");
+
+  const exitWith = (code) => {
+    rl?.close();
+    process.exit(code);
+  };
+
+  // 1. Prerequisites
+  title("Prerequisites");
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  if (nodeMajor < 20) {
+    bad(`Node ${process.versions.node} is too old: version 20 or newer is required (https://nodejs.org).`);
+    exitWith(1);
+  }
+  if (!version("git")) {
+    bad("git is not installed or not on PATH: `setup.mjs --update` requires git.");
+    printManualZipUpdateHint();
+    exitWith(1);
+  }
+  const topRes = run("git", ["rev-parse", "--show-toplevel"], { cwd: ROOT });
+  if (topRes.status !== 0 || !topRes.stdout.trim() || !sameFile(topRes.stdout.trim(), ROOT)) {
+    bad("This folder is not a git repository (for example, it was downloaded as a ZIP).");
+    printManualZipUpdateHint();
+    exitWith(1);
+  }
+  const originRes = run("git", ["remote", "get-url", "origin"], { cwd: ROOT });
+  if (originRes.status !== 0 || !originRes.stdout.trim()) {
+    bad('This git repository has no "origin" remote (for example, a ZIP download initialized with `git init`).');
+    printManualZipUpdateHint();
+    exitWith(1);
+  }
+  const branchRes = run("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: ROOT });
+  if (branchRes.status !== 0 || !branchRes.stdout.trim()) {
+    bad("HEAD is detached (not on a branch). Check out a branch (e.g. `git checkout main`) and try again.");
+    exitWith(1);
+  }
+  const branch = branchRes.stdout.trim();
+  const upstreamRes = run("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { cwd: ROOT });
+  if (upstreamRes.status !== 0 || !upstreamRes.stdout.trim()) {
+    bad(`Current branch "${branch}" is not tracking a remote branch.`);
+    info(`Set an upstream first (for example: \`git branch --set-upstream-to=origin/${branch}\`) and try again.`);
+    exitWith(1);
+  }
+  const upstream = upstreamRes.stdout.trim();
+  const statusRes = run("git", ["status", "--porcelain=v1", "--untracked-files=no"], { cwd: ROOT });
+  if (statusRes.status !== 0) {
+    bad(`Could not check git status: ${(statusRes.stderr || statusRes.stdout).trim()}`);
+    exitWith(1);
+  }
+  const dirtyTracked = statusRes.stdout.split(/\r?\n/).filter(Boolean);
+  if (dirtyTracked.length) {
+    bad("Tracked files have uncommitted changes. Update aborted without touching anything:");
+    for (const line of dirtyTracked.slice(0, 15)) info(`  ${line}`);
+    if (dirtyTracked.length > 15) info(`  …and ${dirtyTracked.length - 15} more.`);
+    info("Commit, stash, or discard your changes in tracked files, then run `node setup.mjs --update` again.");
+    exitWith(1);
+  }
+  good(`Git repository on "${branch}" tracking "${upstream}" (tracked files clean).`);
+
+  // 2. Fetch and inspect changes
+  title("Checking for updates");
+  const fetchRes = run("git", ["fetch"], { cwd: ROOT });
+  if (fetchRes.status !== 0) {
+    bad(`git fetch failed: ${(fetchRes.stderr || fetchRes.stdout).trim()}`);
+    exitWith(1);
+  }
+  const localSha = run("git", ["rev-parse", "HEAD"], { cwd: ROOT }).stdout.trim();
+  const remoteSha = run("git", ["rev-parse", "@{u}"], { cwd: ROOT }).stdout.trim();
+  const countsRes = run("git", ["rev-list", "--left-right", "--count", "HEAD...@{u}"], { cwd: ROOT });
+  if (countsRes.status !== 0) {
+    bad(`Could not compare HEAD with ${upstream}: ${(countsRes.stderr || countsRes.stdout).trim()}`);
+    exitWith(1);
+  }
+  const [ahead, behind] = countsRes.stdout.trim().split(/\s+/).map((n) => Number(n) || 0);
+  if (behind === 0) {
+    if (ahead === 0) {
+      good(`Already up to date (v${bridgeVersion}, ${branch} at ${localSha.slice(0, 7)}).`);
+    } else {
+      good(`Already up to date with ${upstream} (v${bridgeVersion}; local branch is ${ahead} commit(s) ahead).`);
+    }
+    exitWith(0);
+  }
+  if (ahead > 0) {
+    bad(`Branches have diverged: "${branch}" is ${ahead} commit(s) ahead and ${behind} commit(s) behind "${upstream}".`);
+    info("Fast-forward update is not possible; no files were changed.");
+    info("Inspect with `git log --oneline --left-right HEAD...@{u}` and rebase or merge manually.");
+    exitWith(1);
+  }
+
+  let newVersion = bridgeVersion;
+  const remotePkgRes = run("git", ["show", "@{u}:package.json"], { cwd: ROOT });
+  if (remotePkgRes.status === 0) {
+    try {
+      const parsed = JSON.parse(remotePkgRes.stdout.replace(/^\uFEFF/, ""));
+      if (typeof parsed?.version === "string" && parsed.version.trim()) newVersion = parsed.version.trim();
+    } catch {}
+  }
+
+  info(`Update available: ${bridgeVersion} → ${newVersion} (${behind} new commit${behind === 1 ? "" : "s"} from ${upstream})`);
+  const remoteChangelogRes = run("git", ["show", "@{u}:CHANGELOG.md"], { cwd: ROOT });
+  const changelogSnippet =
+    remoteChangelogRes.status === 0 ? extractNewChangelog(remoteChangelogRes.stdout, bridgeVersion) : "";
+  if (changelogSnippet) {
+    info("");
+    info(`Changes since ${bridgeVersion} (from CHANGELOG.md):`);
+    for (const line of changelogSnippet.split(/\r?\n/)) info(`  ${line}`);
+    info("");
+  } else {
+    const logRes = run("git", ["log", "--oneline", "HEAD..@{u}"], { cwd: ROOT });
+    const commits = logRes.status === 0 ? logRes.stdout.trim().split(/\r?\n/).filter(Boolean) : [];
+    if (commits.length) {
+      info("Incoming commits:");
+      for (const line of commits) info(`  ${line}`);
+    }
+  }
+
+  if (!(await confirm(`Apply update (${bridgeVersion} → ${newVersion})?`, true))) {
+    info("Update cancelled. No files were changed.");
+    exitWith(0);
+  }
+
+  // 3. Fast-forward merge
+  title("Applying update");
+  const mergeRes = run("git", ["merge", "--ff-only", "@{u}"], { cwd: ROOT });
+  if (mergeRes.status !== 0) {
+    bad("Fast-forward merge failed; no files were updated.");
+    const detail = (mergeRes.stderr || mergeRes.stdout || "").trim();
+    if (detail) info(detail);
+    exitWith(1);
+  }
+  good(`Updated to v${newVersion} (${remoteSha.slice(0, 7)}).`);
+
+  // 4. Dependencies & external workspace notice
+  const diffRes = run("git", ["diff", "--name-only", localSha, "HEAD"], { cwd: ROOT });
+  const changedFiles = diffRes.status === 0 ? diffRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+
+  title("Dependencies");
+  if (changedFiles.includes("package-lock.json")) {
+    if (flags.has("--no-install")) {
+      warn("package-lock.json changed: `npm ci` is needed to update dependencies (skipped because of --no-install).");
+    } else {
+      info("package-lock.json changed: running `npm ci`…");
+      const npmArgs = ["ci", "--no-audit", "--no-fund", "--loglevel=error"];
+      const npmRes = WIN ? runCmd(`npm ${npmArgs.join(" ")}`, { cwd: ROOT }) : run("npm", npmArgs, { cwd: ROOT });
+      if (npmRes.stdout) process.stdout.write(npmRes.stdout);
+      if (npmRes.stderr) process.stderr.write(npmRes.stderr);
+      if (npmRes.status !== 0) {
+        const combined = `${npmRes.stdout ?? ""}\n${npmRes.stderr ?? ""}`;
+        if (/\b(EBUSY|EPERM)\b/i.test(combined)) {
+          bad("npm ci failed because files in node_modules are in use (EBUSY/EPERM).");
+          info("Quit Claude Desktop completely (also from the system tray / menu bar), then run `npm ci` and `node setup.mjs --update` again.");
+        } else {
+          bad("npm ci failed. Check your connection or proxy, then run `npm ci` again.");
+        }
+        exitWith(1);
+      }
+      good("Dependencies updated in node_modules/.");
+    }
+  } else {
+    info("package-lock.json did not change: skipping npm ci.");
+  }
+
+  const workspaceFilesChanged = changedFiles.filter(
+    (f) => f === "work/PROTOCOL.md" || f.startsWith("work/board/templates/")
+  );
+  const externalWorkDir = configuredExternalWorkDir();
+  if (workspaceFilesChanged.length && externalWorkDir) {
+    warn(`Your workspace (${externalWorkDir}) is outside this repository, so your copy is not updated automatically.`);
+    info("Review these updated files in this repo and copy any changes you want into your workspace:");
+    for (const f of workspaceFilesChanged) info(`  - ${f}`);
+  }
+
+  // 5. Self-test
+  title("Self-test");
+  let testOk = true;
+  if (flags.has("--no-test")) info("Skipped (--no-test).");
+  else {
+    const r = run(process.execPath, [path.join(ROOT, "tools", "selftest.mjs")], { cwd: ROOT, stdio: "inherit" });
+    testOk = r.status === 0;
+    if (!testOk) bad("The self-test failed: see the messages above.");
+  }
+
+  console.log("\n\x1b[1mNext steps\x1b[0m");
+  info("Quit Claude Desktop completely (also from the tray / menu bar) and open it again so it loads the new version.");
+  exitWith(testOk ? 0 : 1);
+}
+
+const BRIDGE_VERSION = readPackageVersion();
+if (flags.has("--update")) {
+  await runUpdate(BRIDGE_VERSION);
+}
+
+console.log(`\x1b[1mClaude ⇄ Gemini MCP bridge v${BRIDGE_VERSION} — setup\x1b[0m`);
 console.log(`Folder: ${ROOT}`);
 if (!interactive) console.log("(non-interactive: using defaults)");
 
