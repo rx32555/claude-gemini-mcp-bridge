@@ -339,7 +339,7 @@ function getVar(env, name) {
   return k ? env[k] : undefined;
 }
 
-// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreeLinks: [text] }
+// -> { extra: {VAR: value} | null, summary: [text], warnings: [text], minutes: number | null, isolation: string | null, isolationError: string | null, worktreeLinks: [{ path: text, from: text | null }] }
 const ISOLATION_MODES = ["none", "worktree"];
 
 function projectEnvironment(proj) {
@@ -379,14 +379,24 @@ function projectEnvironment(proj) {
   }
   if (p.worktree_links !== undefined) {
     if (!Array.isArray(p.worktree_links)) {
-      warnings.push(`config/projects.json: "worktree_links" of ${key} must be an array of relative paths.`);
+      warnings.push(`config/projects.json: "worktree_links" of ${key} must be an array of relative paths or { "path", "from" } objects.`);
     } else {
       for (const entry of p.worktree_links) {
-        if (typeof entry !== "string" || !entry.trim()) {
-          warnings.push(`config/projects.json: skipped invalid worktree_links entry for ${key} (expected non-empty text).`);
-          continue;
+        if (typeof entry === "string") {
+          if (!entry.trim()) {
+            warnings.push(`config/projects.json: skipped invalid worktree_links entry for ${key} (expected non-empty text).`);
+            continue;
+          }
+          worktreeLinks.push({ path: entry, from: null });
+        } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          if (typeof entry.path !== "string" || !entry.path.trim() || typeof entry.from !== "string" || !entry.from.trim()) {
+            warnings.push(`config/projects.json: skipped invalid worktree_links entry for ${key} (object entries require non-empty "path" and "from" strings).`);
+            continue;
+          }
+          worktreeLinks.push({ path: entry.path, from: entry.from });
+        } else {
+          warnings.push(`config/projects.json: skipped invalid worktree_links entry for ${key} (expected a relative path string or { "path", "from" } object).`);
         }
-        worktreeLinks.push(entry);
       }
     }
   }
@@ -831,21 +841,46 @@ function samePath(a, b) {
 }
 
 // Links (junction on Windows, symlink elsewhere) git-ignored folders and copies git-ignored files from the original
-// project into the worktree so tests and local configs work without git seeing them as changes.
+// project (or an explicit `from` path resolved against the original project folder) into the worktree so tests and
+// local configs work without git seeing them as changes.
 function applyWorktreeLinks(projectDir, worktreeDir, links) {
   const linkedDirs = [];
   const copiedFiles = [];
   const warnings = [];
-  for (const raw of links ?? []) {
-    const cleaned = raw.trim().replace(/[\\/]+$/, "");
-    if (!cleaned || path.isAbsolute(cleaned)) {
-      warnings.push(`worktree_links: skipped invalid path "${raw}" (must be a relative path inside the project).`);
+  for (const rawEntry of links ?? []) {
+    let rawPath;
+    let rawFrom = null;
+    if (typeof rawEntry === "string") {
+      rawPath = rawEntry;
+    } else if (rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)) {
+      if (typeof rawEntry.path !== "string" || !rawEntry.path.trim()) {
+        warnings.push(`worktree_links: skipped malformed entry (missing non-empty "path").`);
+        continue;
+      }
+      if (rawEntry.from !== null && rawEntry.from !== undefined && (typeof rawEntry.from !== "string" || !rawEntry.from.trim())) {
+        warnings.push(`worktree_links: skipped malformed entry for "${rawEntry.path}" ("from" must be a non-empty string).`);
+        continue;
+      }
+      rawPath = rawEntry.path;
+      rawFrom = rawEntry.from ?? null;
+    } else {
+      warnings.push(`worktree_links: skipped malformed entry (expected a relative path string or { "path", "from" } object).`);
       continue;
     }
-    const src = path.resolve(projectDir, cleaned);
-    const rel = path.relative(projectDir, src);
+
+    const cleanedPath = rawPath.trim().replace(/[\\/]+$/, "");
+    if (!cleanedPath || path.isAbsolute(cleanedPath) || (WIN && /^[a-zA-Z]:/.test(cleanedPath))) {
+      warnings.push(`worktree_links: skipped invalid path "${rawPath}" (must be a relative path inside the worktree).`);
+      continue;
+    }
+    if (cleanedPath.split(/[\\/]+/).includes("..")) {
+      warnings.push(`worktree_links: skipped path "${rawPath}" ("path" must stay inside the worktree and cannot contain "..").`);
+      continue;
+    }
+    const dest = path.resolve(worktreeDir, cleanedPath);
+    const rel = path.relative(worktreeDir, dest);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-      warnings.push(`worktree_links: skipped path "${raw}" (escapes the project folder).`);
+      warnings.push(`worktree_links: skipped path "${rawPath}" (escapes the worktree folder).`);
       continue;
     }
     const relPosix = rel.split(path.sep).join("/");
@@ -853,11 +888,16 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       warnings.push(`worktree_links: skipped "${relPosix}" (.git cannot be linked).`);
       continue;
     }
+    const src = rawFrom ? path.resolve(projectDir, rawFrom.trim()) : path.resolve(projectDir, rel);
     let st;
     try {
       st = fs.statSync(src);
     } catch {
-      warnings.push(`worktree_links: "${relPosix}" does not exist in ${projectDir}; skipped.`);
+      warnings.push(
+        rawFrom
+          ? `worktree_links: source "${src}" for "${relPosix}" does not exist; skipped.`
+          : `worktree_links: "${relPosix}" does not exist in ${projectDir}; skipped.`
+      );
       continue;
     }
     if (!st.isDirectory() && !st.isFile()) {
@@ -876,7 +916,7 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       warnings.push(`worktree_links: "${relPosix}" is not ignored by git in the worktree (git check-ignore)${posixSlashHint}; skipped.`);
       continue;
     }
-    const dest = path.resolve(worktreeDir, rel);
+    const displayLabel = rawFrom ? `${relPosix} (from ${src})` : relPosix;
     let destStat = null;
     try {
       destStat = fs.lstatSync(dest);
@@ -884,12 +924,12 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
     if (destStat) {
       if (st.isDirectory()) {
         if (destStat.isSymbolicLink() && samePath(dest, src)) {
-          linkedDirs.push(relPosix);
+          linkedDirs.push(displayLabel);
         } else {
           warnings.push(`worktree_links: "${relPosix}" already exists in the worktree; skipped.`);
         }
       } else if (destStat.isFile() && !destStat.isSymbolicLink()) {
-        copiedFiles.push(relPosix);
+        copiedFiles.push(displayLabel);
       } else {
         warnings.push(`worktree_links: "${relPosix}" already exists in the worktree; skipped.`);
       }
@@ -899,10 +939,10 @@ function applyWorktreeLinks(projectDir, worktreeDir, links) {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       if (st.isDirectory()) {
         fs.symlinkSync(src, dest, WIN ? "junction" : "dir");
-        linkedDirs.push(relPosix);
+        linkedDirs.push(displayLabel);
       } else {
         fs.copyFileSync(src, dest);
-        copiedFiles.push(relPosix);
+        copiedFiles.push(displayLabel);
       }
     } catch (e) {
       warnings.push(`worktree_links: could not ${st.isDirectory() ? "link" : "copy"} "${relPosix}" (${e.message}); skipped.`);
@@ -1337,11 +1377,11 @@ function registerGemini(server) {
         }
         if (worktree.linkedDirs.length) {
           worktreeNotes.push(
-            `Worktree links (shared folders — anything Gemini writes inside them modifies the original project): ${worktree.linkedDirs.join(", ")}.`
+            `Worktree links (shared folders — anything Gemini writes inside them modifies the original target): ${worktree.linkedDirs.join(", ")}.`
           );
         }
         if (worktree.copiedFiles.length) {
-          worktreeNotes.push(`Worktree copies (isolated files copied from the original project): ${worktree.copiedFiles.join(", ")}.`);
+          worktreeNotes.push(`Worktree copies (isolated files copied into the worktree): ${worktree.copiedFiles.join(", ")}.`);
         }
         for (const w of worktree.warnings) worktreeNotes.push(`Note: ${w}`);
       }

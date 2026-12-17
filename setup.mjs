@@ -182,6 +182,10 @@ function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
+function expandHome(p) {
+  return String(p ?? "").trim().replace(/^~(?=$|[\\/])/, HOME);
+}
+
 function normPath(p) {
   if (!p) return "";
   const resolved = path.resolve(p);
@@ -210,6 +214,7 @@ const PATH_ENV_KEYS = new Set([
   "BRIDGE_WORK_DIR",
   "BRIDGE_PROJECTS_ROOT",
   "BRIDGE_PROJECTS_CONFIG",
+  "BRIDGE_WORKTREES_DIR",
 ]);
 
 function isThisBridgeServer(entry, kind) {
@@ -253,7 +258,7 @@ function serversEquivalent(a, b) {
   for (const k of keysA) {
     if (!(k in envB)) return false;
     if (envA[k] === envB[k]) continue;
-    if (PATH_ENV_KEYS.has(k) && sameFile(envA[k], envB[k])) continue;
+    if (PATH_ENV_KEYS.has(k) && sameFile(expandHome(envA[k]), expandHome(envB[k]))) continue;
     if (k === "BRIDGE_PROTECT" && samePathList(envA[k], envB[k])) continue;
     return false;
   }
@@ -730,6 +735,7 @@ const existingBoard = existingServers.board ?? null;
 
 const defaultWorkPath = path.join(ROOT, "work");
 const defaultProjectsRoot = path.resolve(ROOT, "..");
+const defaultWorktreesDir = path.join(HOME, ".claude-gemini-bridge", "worktrees");
 const curMode = existingGeminiEnv.AGY_MODE || "accept-edits";
 const curMinutes = existingGeminiEnv.AGY_MINUTES || "20";
 const curModel = existingGeminiEnv.AGY_MODEL || "";
@@ -737,6 +743,9 @@ const curSkip = existingGeminiEnv.AGY_SKIP_PERMISSIONS === "1";
 const curProjectsRoot = existingGeminiEnv.BRIDGE_PROJECTS_ROOT
   ? path.resolve(existingGeminiEnv.BRIDGE_PROJECTS_ROOT)
   : defaultProjectsRoot;
+const curWorktreesDir = existingGeminiEnv.BRIDGE_WORKTREES_DIR
+  ? path.resolve(expandHome(existingGeminiEnv.BRIDGE_WORKTREES_DIR))
+  : defaultWorktreesDir;
 const curWorkDir = existingGeminiEnv.BRIDGE_WORK_DIR
   ? path.resolve(existingGeminiEnv.BRIDGE_WORK_DIR)
   : existingClaudeEnv.BRIDGE_WORK_DIR
@@ -753,10 +762,13 @@ let model = curModel;
 let skip = curSkip;
 let projectsRoot = curProjectsRoot;
 let workDir = curWorkDir;
+let worktreesDir = curWorktreesDir;
+let typedWorktreesDir = false;
 
 if (existingConfig) {
   info("Current configuration (from config/mcp-servers.json):");
   info(`  Workspace: ${curWorkDir}`);
+  info(`  Worktrees: ${curWorktreesDir}`);
   info(`  Model: ${curModel || "(agy's default)"}  |  Minutes: ${curMinutes}  |  Mode: ${curMode}`);
   info(`  Run commands without asking: ${curSkip ? "yes (AGY_SKIP_PERMISSIONS=1)" : "no"}`);
   keepCurrent = await confirm("Keep the current configuration?", true);
@@ -798,6 +810,10 @@ if (!keepCurrent) {
     workDir = chosenWorkDir;
     if (typedWorkDir && !existingConfig) explicitUserEdit = true;
   }
+  info("Worktrees folder: where isolated tasks (`isolation: worktree`) create temporary git worktrees (keep outside synced folders).");
+  worktreesDir = path.resolve(expandHome(await ask("Worktrees folder (optional, Enter = default)", curWorktreesDir)));
+  typedWorktreesDir = lastAnswerKind === "typed";
+  if (typedWorktreesDir) explicitUserEdit = true;
 }
 const defaultWork = sameFile(workDir, defaultWorkPath);
 
@@ -821,6 +837,13 @@ function buildServers() {
     geminiEnv.BRIDGE_PROJECTS_ROOT = path.resolve(projectsRoot);
   } else {
     delete geminiEnv.BRIDGE_PROJECTS_ROOT;
+  }
+  if (!sameFile(path.resolve(worktreesDir), defaultWorktreesDir)) {
+    geminiEnv.BRIDGE_WORKTREES_DIR = typedWorktreesDir
+      ? path.resolve(worktreesDir)
+      : existingGeminiEnv.BRIDGE_WORKTREES_DIR ?? path.resolve(worktreesDir);
+  } else {
+    delete geminiEnv.BRIDGE_WORKTREES_DIR;
   }
 
   const claudeEnv = { ...existingClaudeEnv };

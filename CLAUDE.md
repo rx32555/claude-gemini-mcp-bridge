@@ -38,6 +38,7 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
 6. Versioning is yours: Gemini never commits. With `isolation: worktree`, once approved run
    `node tools/worktree.mjs T-NNNN merge` (stages the squashed changes in the project and removes the worktree and
    branch) and then make your commit; if rejected completely, clean up with `node tools/worktree.mjs T-NNNN discard --yes`.
+   Use `node tools/worktree.mjs list` to audit active or stale worktrees and `bridge/*` branches across projects.
    Use `isolation: worktree` when you edit the same project in parallel or for large/risky tasks.
 
 ### Reasoning effort

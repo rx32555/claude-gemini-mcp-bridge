@@ -135,7 +135,32 @@ function relPosix(base, target) {
   return path.relative(base, target).split(path.sep).join("/");
 }
 
-export function checkFile(file, kind, { workDir = WORK, projectsRoot = PROJECTS_ROOT, rootDir = ROOT } = {}) {
+// Extra header fields declared in board/templates/<kind>.md (task.md, result.md, review.md).
+// Keys that resemble a misspelled bridge field (e.g. `proyecto:`, `efort:`) are never whitelisted.
+export function templateKnownFields(kind, boardDir = BOARD) {
+  const baseKnown = KNOWN_FIELDS[kind] ?? [];
+  const tplFile = path.join(boardDir, "templates", `${kind}.md`);
+  if (!fs.existsSync(tplFile)) return [];
+  try {
+    const { hasHeader, entries } = parseHeaderEntries(tplFile);
+    if (!hasHeader) return [];
+    const extra = [];
+    for (const { key } of entries) {
+      if (baseKnown.includes(key) || extra.includes(key)) continue;
+      if (suggestField(key, baseKnown)) continue;
+      extra.push(key);
+    }
+    return extra;
+  } catch {
+    return [];
+  }
+}
+
+export function checkFile(
+  file,
+  kind,
+  { workDir = WORK, boardDir = path.join(workDir, "board"), projectsRoot = PROJECTS_ROOT, rootDir = ROOT, extraKnownFields } = {}
+) {
   const issues = [];
   const rel = relPosix(workDir, file);
   const push = (severity, code, field, message, extra = {}) => {
@@ -148,10 +173,12 @@ export function checkFile(file, kind, { workDir = WORK, projectsRoot = PROJECTS_
     return issues;
   }
 
-  const known = KNOWN_FIELDS[kind] ?? [];
+  const baseKnown = KNOWN_FIELDS[kind] ?? [];
+  const tplExtra = extraKnownFields ?? templateKnownFields(kind, boardDir);
+  const known = tplExtra.length ? [...baseKnown, ...tplExtra] : baseKnown;
   for (const { key } of entries) {
     if (!known.includes(key)) {
-      const suggestion = suggestField(key, known);
+      const suggestion = suggestField(key, baseKnown) ?? (tplExtra.length ? suggestField(key, tplExtra) : null);
       if (suggestion) {
         push("error", "unknown-field", key, `unknown field "${key}" (did you mean "${suggestion}"?)`, { suggestion });
       } else {
@@ -262,6 +289,7 @@ export function checkBoard({ workDir = WORK, boardDir = path.join(workDir, "boar
   for (const { sub, kind, countKey } of sections) {
     const dir = path.join(boardDir, sub);
     if (!fs.existsSync(dir)) continue;
+    const fileOpts = { ...opts, boardDir, extraKnownFields: templateKnownFields(kind, boardDir) };
     const files = fs
       .readdirSync(dir)
       .filter((f) => /\.md$/i.test(f))
@@ -269,7 +297,7 @@ export function checkBoard({ workDir = WORK, boardDir = path.join(workDir, "boar
     for (const f of files) {
       counts[countKey]++;
       const full = path.join(dir, f);
-      issues.push(...checkFile(full, kind, opts));
+      issues.push(...checkFile(full, kind, fileOpts));
       if (kind === "task") {
         const m = f.match(/^T-(\d+)/i);
         if (m) {

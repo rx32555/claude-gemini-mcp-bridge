@@ -583,7 +583,7 @@ try {
   client = await openGemini();
 
   // 1. Task in work/ with effort: medium in header + wait.mjs exit 0 and model: line
-  await runCheck("[1/49] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
+  await runCheck("[1/52] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0001.md"),
       makeTask({
@@ -624,7 +624,7 @@ try {
   });
 
   // 2. Call effort overrides header; invalid effort and level-less AGY_MODEL fail without launching fake-agy
-  await runCheck("[2/49] call effort override, invalid effort, and AGY_MODEL without level", async () => {
+  await runCheck("[2/52] call effort override, invalid effort, and AGY_MODEL without level", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0002.md"),
       makeTask({
@@ -669,7 +669,7 @@ try {
   });
 
   // 3. Files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)
-  await runCheck("[3/49] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
+  await runCheck("[3/52] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0003.md"),
       makeTask({
@@ -712,7 +712,7 @@ try {
   });
 
   // 4. Rounds: review with verdict: changes + note -> round 2, r1.result.md & notes.md saved
-  await runCheck("[4/49] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
+  await runCheck("[4/52] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "reviews", "T-0001.md"),
       makeReview({ id: "T-0001", round: 1, verdict: "changes", notes: "Update greeting to round 2." }),
@@ -747,7 +747,7 @@ try {
   });
 
   // 5. Project task: cwd in sibling project, result on central board, projects.json env, per-project lock
-  await runCheck("[5/49] project task: cwd, central result, projects.json env, and per-project lock", async () => {
+  await runCheck("[5/52] project task: cwd, central result, projects.json env, and per-project lock", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0004.md"),
       makeTask({
@@ -800,7 +800,7 @@ try {
   });
 
   // 6. Integrity check: modifying workspace PROTOCOL.md triggers ALERT
-  await runCheck("[6/49] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
+  await runCheck("[6/52] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
     const protocolPath = path.join(tmpWork, "PROTOCOL.md");
     const originalProtocol = fs.readFileSync(protocolPath, "utf8");
     fs.writeFileSync(
@@ -833,7 +833,7 @@ try {
   });
 
   // 7. Nonexistent model -> status: failed with agy's error
-  await runCheck("[7/49] nonexistent model fails with agy error", async () => {
+  await runCheck("[7/52] nonexistent model fails with agy error", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0007.md"),
       makeTask({
@@ -861,7 +861,7 @@ try {
   });
 
   // 8. board.mjs shows all expected derived statuses
-  await runCheck("[8/49] board.mjs derives expected task statuses", async () => {
+  await runCheck("[8/52] board.mjs derives expected task statuses", async () => {
     // T-0001: review r1 changes + result r2 done -> to review
     // T-0002: add review r1 approved -> closed
     fs.writeFileSync(path.join(tmpBoard, "reviews", "T-0002.md"), makeReview({ id: "T-0002", round: 1, verdict: "approved" }), "utf8");
@@ -891,7 +891,7 @@ try {
   });
 
   // 9. Local bridge.mjs wins over poisoned mcp-servers.json, and sentinel AGY_PATH in env/config is never launched
-  await runCheck("[9/49] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
+  await runCheck("[9/52] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
     const sentinelBridgeHit = path.join(tmpBase, "sentinel-bridge.hit");
     const sentinelAgyHit = path.join(tmpBase, "sentinel-agy.hit");
     const sentinelBridge = path.join(tmpBase, "sentinel-bridge.mjs");
@@ -995,7 +995,7 @@ try {
   });
 
   // 10. Unresolved BRIDGE_WORK_DIR (Windows 8.3 short path, macOS /var, or symlink) gives clean changed paths without .. or board/logs/
-  await runCheck("[10/49] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
+  await runCheck("[10/52] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
     const alias = unresolvedWorkAlias(rawTmpWork, tmpWork, path.join(tmpBase, "work-link"));
     if (!alias) return "skipped — no unresolved path alias available on this system";
 
@@ -1040,7 +1040,7 @@ try {
   });
 
   // 11. gemini_wait: short timeout -> still running (<= seconds + 2 s), second call -> final outcome with model: (across instances)
-  await runCheck("[11/49] gemini_wait: short wait -> still running (<= seconds+2s), next call -> final report with model:", async () => {
+  await runCheck("[11/52] gemini_wait: short wait -> still running (<= seconds+2s), next call -> final report with model:", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0011.md"),
       makeTask({
@@ -1096,7 +1096,7 @@ try {
   });
 
   // 12. gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped to 5-50
-  await runCheck("[12/49] gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped", async () => {
+  await runCheck("[12/52] gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped", async () => {
     assert.equal(clampWaitSeconds(undefined), 50);
     assert.equal(clampWaitSeconds(null), 50);
     assert.equal(clampWaitSeconds(1), 5);
@@ -1159,7 +1159,7 @@ try {
   });
 
   // 13. Fixed-state parity: wait.mjs, gemini_status, and gemini_wait match pre-refactor baseline (and gemini_wait ignores BRIDGE_DEPTH=1)
-  await runCheck("[13/49] fixed-state parity for wait.mjs, gemini_status, and gemini_wait (incl. BRIDGE_DEPTH=1)", async () => {
+  await runCheck("[13/52] fixed-state parity for wait.mjs, gemini_status, and gemini_wait (incl. BRIDGE_DEPTH=1)", async () => {
     const fixedState = {
       task_id: "T-0099",
       started: "2026-01-01T10:00:00.000Z",
@@ -1244,7 +1244,7 @@ try {
   });
 
   // 14. Live narration: text_delta lines (💬) in order, truncation, no-text parity, AGY_NARRATE=0, and no new agy flags
-  await runCheck("[14/49] live narration: 💬 lines in order, truncation, no-text parity, and AGY_NARRATE=0", async () => {
+  await runCheck("[14/52] live narration: 💬 lines in order, truncation, no-text parity, and AGY_NARRATE=0", async () => {
     const allowedFlags = new Set(["-p", "--output-format", "--print-timeout", "--mode", "--dangerously-skip-permissions", "--sandbox", "--model"]);
     const extractFlags = (args) => {
       const flags = [];
@@ -1461,7 +1461,7 @@ try {
   });
 
   // 15. Worktree (a): isolation: worktree writes deliverable only in worktree, keeps original byte-for-byte equal, updates state/prompt/reports
-  await runCheck("[15/49] worktree (a): isolated deliverable, original byte-for-byte equal, state & reports", async () => {
+  await runCheck("[15/52] worktree (a): isolated deliverable, original byte-for-byte equal, state & reports", async () => {
     const allowedFlags = new Set(["-p", "--output-format", "--print-timeout", "--mode", "--dangerously-skip-permissions", "--sandbox", "--model"]);
     const extractFlags = (args) => {
       const flags = [];
@@ -1549,7 +1549,7 @@ try {
   });
 
   // 16. Worktree (b): round 2 reuses worktree & preserves round 1; missing dir re-attaches from branch; common git dir integrity
-  await runCheck("[16/49] worktree (b): round 2 reuse, re-attach missing folder, and common git-dir integrity", async () => {
+  await runCheck("[16/52] worktree (b): round 2 reuse, re-attach missing folder, and common git-dir integrity", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "reviews", "T-0016.md"),
       makeReview({ id: "T-0016", round: 1, verdict: "changes", notes: "Add round 2 file." }),
@@ -1626,7 +1626,7 @@ try {
   });
 
   // 17. Worktree (c): worktree_links links ignored folder, copies ignored file, warns & skips unignored/missing
-  await runCheck("[17/49] worktree (c): worktree_links links ignored folder, copies ignored file, warns on unignored/missing", async () => {
+  await runCheck("[17/52] worktree (c): worktree_links links ignored folder, copies ignored file, warns on unignored/missing", async () => {
     fs.mkdirSync(path.join(wtAppDir, "ignored_deps"), { recursive: true });
     fs.writeFileSync(path.join(wtAppDir, "ignored_deps", "pkg.txt"), "dep-v1\n", "utf8");
     fs.mkdirSync(path.join(wtAppDir, "config"), { recursive: true });
@@ -1696,7 +1696,7 @@ try {
   });
 
   // 18. Worktree (d): project without git or without commits fails clearly without launching fake-agy
-  await runCheck("[18/49] worktree (d): project without git or without commits fails without spawning", async () => {
+  await runCheck("[18/52] worktree (d): project without git or without commits fails without spawning", async () => {
     const noGitDir = path.join(tmpProjectsRoot, "no-git-app");
     fs.mkdirSync(noGitDir, { recursive: true });
     fs.writeFileSync(path.join(noGitDir, "README.md"), "# no git\n", "utf8");
@@ -1731,7 +1731,7 @@ try {
   });
 
   // 19. Worktree (e): unknown isolation (header or projects.json) and worktree on work/ fail without launching fake-agy
-  await runCheck("[19/49] worktree (e): unknown isolation and worktree on work/ fail without spawning", async () => {
+  await runCheck("[19/52] worktree (e): unknown isolation and worktree on work/ fail without spawning", async () => {
     const badIsoDir = path.join(tmpProjectsRoot, "bad-iso-app");
     fs.mkdirSync(badIsoDir, { recursive: true });
     fs.writeFileSync(path.join(badIsoDir, "README.md"), "# bad iso\n", "utf8");
@@ -1776,7 +1776,7 @@ try {
   });
 
   // 20. Worktree (f): isolation: worktree in projects.json overridden by isolation: none in task (and inherited when empty)
-  await runCheck("[20/49] worktree (f): projects.json isolation: worktree overridden by task isolation: none", async () => {
+  await runCheck("[20/52] worktree (f): projects.json isolation: worktree overridden by task isolation: none", async () => {
     const projIsoDir = path.join(tmpProjectsRoot, "proj-iso-app");
     fs.mkdirSync(projIsoDir, { recursive: true });
     fs.writeFileSync(path.join(projIsoDir, "README.md"), "# proj-iso-app\n", "utf8");
@@ -1847,7 +1847,7 @@ try {
   });
 
   // 21. Worktree (g): uncommitted changes in original project trigger warning and are absent from worktree
-  await runCheck("[21/49] worktree (g): uncommitted changes in original project trigger delegation warning", async () => {
+  await runCheck("[21/52] worktree (g): uncommitted changes in original project trigger delegation warning", async () => {
     const projIsoDir = path.join(tmpProjectsRoot, "proj-iso-app");
     // Modify tracked README.md without committing (direct.txt from test 20 is also untracked).
     fs.writeFileSync(path.join(projIsoDir, "README.md"), "# proj-iso-app DIRTY\n", "utf8");
@@ -1926,7 +1926,7 @@ try {
   const wt27Dir = path.join(tmpWorktreesDir, "wt-ops-app-T-0027");
 
   // 22. worktree.mjs diff: shows modified tracked file and new untracked file without altering the worktree
-  await runCheck("[22/49] worktree.mjs diff: shows modified and new untracked files without changing worktree", async () => {
+  await runCheck("[22/52] worktree.mjs diff: shows modified and new untracked files without changing worktree", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0026.md"),
       makeTask({
@@ -1970,7 +1970,7 @@ try {
   });
 
   // 23. worktree.mjs merge guards: dirty touched file and non-ancestor HEAD reject without touching anything
-  await runCheck("[23/49] worktree.mjs merge: rejects dirty touched file and non-ancestor HEAD untouched", async () => {
+  await runCheck("[23/52] worktree.mjs merge: rejects dirty touched file and non-ancestor HEAD untouched", async () => {
     const baseHead = runGit(wtOpsDir, ["rev-parse", "HEAD"]).trim();
     const origBranch = runGit(wtOpsDir, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
     const wtHeadBefore = runGit(wt26Dir, ["rev-parse", "HEAD"]).trim();
@@ -2010,7 +2010,7 @@ try {
   });
 
   // 24. worktree.mjs merge: squash-stages modified + new file, deletes worktree & branch, keeps linked folder witness intact
-  await runCheck("[24/49] worktree.mjs merge: stages both files, removes worktree & branch, keeps linked witness intact", async () => {
+  await runCheck("[24/52] worktree.mjs merge: stages both files, removes worktree & branch, keeps linked witness intact", async () => {
     const headBefore = runGit(wtOpsDir, ["rev-parse", "HEAD"]).trim();
     // Add an unrelated untracked file to prove it does not block merge, and strip global git config to test fallback identity.
     const unrelatedFile = path.join(wtOpsDir, "unrelated-local.txt");
@@ -2044,7 +2044,7 @@ try {
   });
 
   // 25. worktree.mjs merge conflict: reports conflict, leaves repo to resolve, removes nothing
-  await runCheck("[25/49] worktree.mjs merge conflict: clear message, conflict state kept, nothing removed", async () => {
+  await runCheck("[25/52] worktree.mjs merge conflict: clear message, conflict state kept, nothing removed", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0027.md"),
       makeTask({
@@ -2095,7 +2095,7 @@ try {
   });
 
   // 26. worktree.mjs discard: dry-run without --yes keeps everything; --yes deletes worktree & branch and preserves linked witness
-  await runCheck("[26/49] worktree.mjs discard: dry-run without --yes keeps all; --yes deletes & keeps linked witness", async () => {
+  await runCheck("[26/52] worktree.mjs discard: dry-run without --yes keeps all; --yes deletes & keeps linked witness", async () => {
     // Dry run (no --yes)
     const dryRes = runScript(WORKTREE_SCRIPT, ["T-0027", "discard"]);
     assert.equal(dryRes.status, 0, `discard dry-run failed (${dryRes.status}):\n${dryRes.stdout}\n${dryRes.stderr}`);
@@ -2123,7 +2123,7 @@ try {
   });
 
   // 27. worktree.mjs CLI validation: bad args, non-worktree task, and unrecorded task exit non-zero
-  await runCheck("[27/49] worktree.mjs validation: invalid args, non-worktree task, and missing record exit non-zero", async () => {
+  await runCheck("[27/52] worktree.mjs validation: invalid args, non-worktree task, and missing record exit non-zero", async () => {
     const badId = runScript(WORKTREE_SCRIPT, ["BAD-1", "diff"]);
     assert.equal(badId.status, 2, `invalid id should exit 2, got ${badId.status}`);
     const badAct = runScript(WORKTREE_SCRIPT, ["T-0026", "rebase"]);
@@ -2148,7 +2148,7 @@ try {
     fs.copyFileSync(path.join(ROOT, "work", "board", "templates", tpl), path.join(fmtBoard, "templates", tpl));
   }
 
-  await runCheck("[28/49] new-task.mjs: archive numbering, comments, --project validation, and no overwrite", async () => {
+  await runCheck("[28/52] new-task.mjs: archive numbering, comments, --project validation, and no overwrite", async () => {
     // Archived .md files in arbitrary subfolders under BRIDGE_WORK_DIR; projects/ must be ignored.
     fs.mkdirSync(path.join(fmtWork, "archive", "old-tasks"), { recursive: true });
     fs.writeFileSync(path.join(fmtWork, "archive", "old-tasks", "T-0099.md"), "# archived\n", "utf8");
@@ -2196,7 +2196,7 @@ try {
   });
 
   // 29. board.mjs --check: clean board -> exit 0; missing ## Deliverables -> warning (still exit 0)
-  await runCheck("[29/49] board.mjs --check: clean board exits 0; missing ## Deliverables warns and exits 0", async () => {
+  await runCheck("[29/52] board.mjs --check: clean board exits 0; missing ## Deliverables warns and exits 0", async () => {
     const env = { BRIDGE_WORK_DIR: fmtWork };
     const clean = runScript(BOARD_SCRIPT, ["--check"], env);
     assert.equal(clean.status, 0, `clean board should exit 0:\n${clean.stdout}\n${clean.stderr}`);
@@ -2234,7 +2234,7 @@ try {
   });
 
   // 30. board.mjs --check: Spanish typo (proyecto:) suggests project; effort: alto fails with exit 1
-  await runCheck("[30/49] board.mjs --check: proyecto: suggests project, effort: alto fails with exit 1", async () => {
+  await runCheck("[30/52] board.mjs --check: proyecto: suggests project, effort: alto fails with exit 1", async () => {
     const env = { BRIDGE_WORK_DIR: fmtWork };
     fs.writeFileSync(
       path.join(fmtBoard, "tasks", "T-0124.md"),
@@ -2266,7 +2266,7 @@ try {
   });
 
   // 31. gemini_delegate_task: blocks proyecto: without launching fake-agy; warns as Note: on missing ## Deliverables
-  await runCheck("[31/49] gemini_delegate_task: blocks proyecto: (0 spawns); adds Note: for missing ## Deliverables", async () => {
+  await runCheck("[31/52] gemini_delegate_task: blocks proyecto: (0 spawns); adds Note: for missing ## Deliverables", async () => {
     // Task with Spanish typo `proyecto:` in tmpBoard -> must be blocked before launching fake-agy.
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0028.md"),
@@ -2328,7 +2328,7 @@ try {
   });
 
   // 32. new-task.mjs: ignores .json/.txt logs, counts T-NNNN.md & T-NNNN.<something>.md, rejects > T-9999
-  await runCheck("[32/49] new-task.mjs: ignores .json logs, counts archived/round .md, rejects > T-9999", async () => {
+  await runCheck("[32/52] new-task.mjs: ignores .json logs, counts archived/round .md, rejects > T-9999", async () => {
     const numWork = path.join(tmpBase, "work-numbering");
     const numBoard = path.join(numWork, "board");
     for (const sub of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) {
@@ -2371,7 +2371,7 @@ try {
   });
 
   // 33. Quota check: normal quota -> Quota line in reply and quota_before in state
-  await runCheck("[33/49] quota: normal usage -> Quota line in reply and quota_before in state", async () => {
+  await runCheck("[33/52] quota: normal usage -> Quota line in reply and quota_before in state", async () => {
     const usageFile = path.join(tmpBase, "usage-normal.txt");
     const fiveHrIso = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
     const weekIso = new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString();
@@ -2431,7 +2431,7 @@ try {
   });
 
   // 34. Quota check: 10% remaining -> Note: warning, and lowering effort suggestion on xhigh
-  await runCheck("[34/49] quota: 10% triggers Note: warning and xhigh lowering suggestion", async () => {
+  await runCheck("[34/52] quota: 10% triggers Note: warning and xhigh lowering suggestion", async () => {
     const usageFile = path.join(tmpBase, "usage-low.txt");
     const fiveHrIso = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
     fs.writeFileSync(
@@ -2497,7 +2497,7 @@ try {
   });
 
   // 35. Quota check: 0% in 5 h window -> rejected without launching fake-agy -p, includes reset time and account switch tip
-  await runCheck("[35/49] quota: 0% in 5 h window rejects delegation without launching -p", async () => {
+  await runCheck("[35/52] quota: 0% in 5 h window rejects delegation without launching -p", async () => {
     const usageFile = path.join(tmpBase, "usage-zero.txt");
     const fiveHrIso = new Date(Date.now() + 90 * 60 * 1000).toISOString();
     fs.writeFileSync(
@@ -2540,7 +2540,7 @@ try {
   });
 
   // 36. Quota check: unrecognized usage output or failing usage -> Quota: unknown (...) and delegates anyway
-  await runCheck("[36/49] quota: unrecognizable or failing usage -> Quota: unknown and delegates", async () => {
+  await runCheck("[36/52] quota: unrecognizable or failing usage -> Quota: unknown and delegates", async () => {
     const garbledFile = path.join(tmpBase, "usage-garbled.txt");
     fs.writeFileSync(garbledFile, "unexpected output format\nno tabs here\n", "utf8");
     const failingFile = path.join(tmpBase, "usage-fail.json");
@@ -2595,7 +2595,7 @@ try {
   });
 
   // 37. Quota check: AGY_QUOTA_CHECK=0 skips calling `agy usage` altogether
-  await runCheck("[37/49] quota: AGY_QUOTA_CHECK=0 does not call usage", async () => {
+  await runCheck("[37/52] quota: AGY_QUOTA_CHECK=0 does not call usage", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0036.md"),
       makeTask({ id: "T-0036", title: "Quota check disabled test", effort: "medium", deliverables: ["projects/demo/t36.txt"] }),
@@ -2627,7 +2627,7 @@ try {
   });
 
   // 38. Quota exhausted during run -> ⛔ line in wait.mjs, gemini_wait, and gemini_status
-  await runCheck("[38/49] quota: run failing with RESOURCE_EXHAUSTED shows ⛔ in wait.mjs, gemini_wait, gemini_status", async () => {
+  await runCheck("[38/52] quota: run failing with RESOURCE_EXHAUSTED shows ⛔ in wait.mjs, gemini_wait, gemini_status", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0037.md"),
       makeTask({ id: "T-0037", title: "Quota exhausted mid-run", effort: "medium", deliverables: ["projects/demo/t37.txt"] }),
@@ -2660,7 +2660,7 @@ try {
   });
 
   // 39. Quota check: claude-* model selects "Claude and GPT models" group
-  await runCheck("[39/49] quota: claude-* model selects Claude and GPT models group", async () => {
+  await runCheck("[39/52] quota: claude-* model selects Claude and GPT models group", async () => {
     const usageFile = path.join(tmpBase, "usage-claude.txt");
     fs.writeFileSync(
       usageFile,
@@ -2705,7 +2705,7 @@ try {
   });
 
   // 40. Quota exhausted (real agy shape): response: "", status: "ERROR", exit code 3, quota error only in stderr
-  await runCheck("[40/49] quota: real agy shape (response \"\", status ERROR, code 3, stderr only) detected", async () => {
+  await runCheck("[40/52] quota: real agy shape (response \"\", status ERROR, code 3, stderr only) detected", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0039.md"),
       makeTask({ id: "T-0039", title: "Real stderr-only quota failure", effort: "medium", deliverables: ["projects/demo/t39.txt"] }),
@@ -2745,7 +2745,7 @@ try {
   });
 
   // 41. Legacy state (like T-0045): response: "", no error field, log points to JSON with quota error in stderr
-  await runCheck("[41/49] quota: legacy state (empty response, no error, stderr in log) & missing log fallback", async () => {
+  await runCheck("[41/52] quota: legacy state (empty response, no error, stderr in log) & missing log fallback", async () => {
     const legacyLogRel = "board\\logs\\T-0040-legacy-run.json";
     const legacyLogAbs = path.join(tmpLogs, "T-0040-legacy-run.json");
     fs.writeFileSync(
@@ -2828,7 +2828,7 @@ try {
 
   // 42. Live view: delegation returns Live view URL on 127.0.0.1, gemini_status & gemini_wait show it while running, GET /T-NNNN has CSP & title, GET / lists tasks
   let liveBaseUrl = null;
-  await runCheck("[42/49] live view: delegation URL, status/wait while running, GET /T-NNNN HTML/CSP/title & GET / index", async () => {
+  await runCheck("[42/52] live view: delegation URL, status/wait while running, GET /T-NNNN HTML/CSP/title & GET / index", async () => {
     const title = "Live view styled page check";
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0042.md"),
@@ -2899,7 +2899,7 @@ try {
   });
 
   // 43. Live view SSE: GET /T-NNNN/events receives existing lines first, then new lines as fake-agy progresses, then final end event
-  await runCheck("[43/49] live view SSE: GET /T-NNNN/events streams existing lines, new lines, and final end event", async () => {
+  await runCheck("[43/52] live view SSE: GET /T-NNNN/events streams existing lines, new lines, and final end event", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0043.md"),
       makeTask({
@@ -2959,7 +2959,7 @@ try {
   });
 
   // 44. Live view security & routing: invalid id / unknown route -> 404, POST -> 405, bound strictly to 127.0.0.1
-  await runCheck("[44/49] live view routing & binding: invalid id/path -> 404, POST -> 405, bound to 127.0.0.1", async () => {
+  await runCheck("[44/52] live view routing & binding: invalid id/path -> 404, POST -> 405, bound to 127.0.0.1", async () => {
     assert.ok(liveBaseUrl, "liveBaseUrl not set from test 42");
     for (const badPath of ["/T-1", "/T-12345", "/T-9999", "/T-0042.live.txt", "/T-0042/other", "/T-0042/../PROTOCOL.md", "/unknown", "/favicon.ico"]) {
       const r = await httpRequest(`${liveBaseUrl}${badPath}`);
@@ -2996,7 +2996,7 @@ try {
   });
 
   // 45. Live view off & port busy: BRIDGE_LIVE_VIEW=0 -> no line & no server; occupied BRIDGE_LIVE_PORT -> Note without failing delegation
-  await runCheck("[45/49] live view: BRIDGE_LIVE_VIEW=0 starts no server; busy BRIDGE_LIVE_PORT delegates with Note", async () => {
+  await runCheck("[45/52] live view: BRIDGE_LIVE_VIEW=0 starts no server; busy BRIDGE_LIVE_PORT delegates with Note", async () => {
     const unusedPort = await getFreeLoopbackPort();
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0044.md"),
@@ -3072,7 +3072,7 @@ try {
   });
 
   // 46. Live view XSS escaping: <script> in a fake-agy line is escaped in the HTML page (and finished page shows model & tokens)
-  await runCheck("[46/49] live view escaping: <script> in fake-agy output is HTML-escaped on GET /T-NNNN", async () => {
+  await runCheck("[46/52] live view escaping: <script> in fake-agy output is HTML-escaped on GET /T-NNNN", async () => {
     const xssTitle = 'Escape <script>alert("title")</script> check';
     const xssMsg = `Inspecting <script>alert('xss')</script> & "quotes"`;
     fs.writeFileSync(
@@ -3121,7 +3121,7 @@ try {
   });
 
   // 47. live-format.mjs & watch.mjs: classification, ANSI color strips to identical text, respects NO_COLOR and non-TTY
-  await runCheck("[47/49] live-format.mjs & watch.mjs: classification, ANSI strips identically, NO_COLOR & non-TTY", async () => {
+  await runCheck("[47/52] live-format.mjs & watch.mjs: classification, ANSI strips identically, NO_COLOR & non-TTY", async () => {
     const sampleLines = [
       ["Gemini · T-0046 · round 1 · work/ · gemini-4-neon-medium · started 16/12/2026, 23:45:31", "header"],
       ["23:45:41  💬 Checking files now", "narration"],
@@ -3148,7 +3148,7 @@ try {
   });
 
   // 48. Live view SSE round 2: stream stays open after end and receives reset + round 2 lines + end without reconnecting
-  await runCheck("[48/49] live view SSE: finished task keeps stream open and receives reset + round 2 lines without reconnecting", async () => {
+  await runCheck("[48/52] live view SSE: finished task keeps stream open and receives reset + round 2 lines without reconnecting", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0047.md"),
       makeTask({
@@ -3232,7 +3232,7 @@ try {
   });
 
   // 49. Live view UI: finished page still opens EventSource, has Reconnect, Copy log, and two-column hanging-indent markup
-  await runCheck("[49/49] live view UI: finished page opens EventSource, Reconnect, Copy log, two-column layout & strict CSP", async () => {
+  await runCheck("[49/52] live view UI: finished page opens EventSource, Reconnect, Copy log, two-column layout & strict CSP", async () => {
     assert.ok(liveBaseUrl, "liveBaseUrl not set from test 42");
     const page = await httpRequest(`${liveBaseUrl}/T-0047`);
     assert.equal(page.status, 200);
@@ -3271,6 +3271,352 @@ try {
     );
     return `EventSource on finished page, Reconnect, Copy log, 2-col layout & ${scriptCount} valid <script> verified`;
   });
+
+  // 50. worktree_links with external `from`: relative & absolute origin outside project, missing `from` warns, `path` with `..` rejected, malformed warned, merge/discard keep external witness intact
+  await runCheck("[50/52] worktree_links with external from: link/copy, validation, and merge/discard preserve witness", async () => {
+    const extRoot = path.join(tmpProjectsRoot, "shared-runtime");
+    const extPhpDir = path.join(extRoot, "php");
+    const extWitness = path.join(extPhpDir, "witness-php.txt");
+    const EXT_WITNESS_TEXT = "EXTERNAL-PHP-WITNESS-DO-NOT-DELETE\n";
+    const extIniFile = path.join(extRoot, "shared.ini");
+    const EXT_INI_TEXT = "memory_limit=256M\n";
+    fs.mkdirSync(extPhpDir, { recursive: true });
+    fs.writeFileSync(extWitness, EXT_WITNESS_TEXT, "utf8");
+    fs.writeFileSync(extIniFile, EXT_INI_TEXT, "utf8");
+
+    // Add ignored destination names in wt-ops-app/.gitignore and commit.
+    fs.appendFileSync(path.join(wtOpsDir, ".gitignore"), "ext_php\next_abs_php\next_shared.ini\n", "utf8");
+    runGit(wtOpsDir, ["add", ".gitignore"]);
+    runGit(wtOpsDir, ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "ignore external worktree_links"]);
+
+    writeProjectsConfig({
+      "demo-app": { env: { DEMO_PROJECT_VAR: "from-projects-json" }, minutes: 10 },
+      "wt-ops-app": {
+        isolation: "worktree",
+        worktree_links: [
+          "ignored_deps",
+          { path: "ext_php", from: "../shared-runtime/php" },
+          { path: "ext_abs_php", from: extPhpDir },
+          { path: "ext_shared.ini", from: "../shared-runtime/shared.ini" },
+          { path: "ext_missing", from: "../shared-runtime/does-not-exist" },
+          { path: "../escape_php", from: "../shared-runtime/php" },
+          { path: "sub/../inner_escape", from: "../shared-runtime/php" },
+          { path: "missing_from_only" },
+          123,
+        ],
+      },
+    });
+
+    // Subcheck A: delegate T-0048, check links/copies/warnings, then merge and verify external witness intact.
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0048.md"),
+      makeTask({
+        id: "T-0048",
+        title: "External worktree_links merge test",
+        project: "wt-ops-app",
+        effort: "medium",
+        isolation: "worktree",
+        deliverables: ["src/ext-merge.txt"],
+      }),
+      "utf8"
+    );
+    const wt48Dir = path.join(tmpWorktreesDir, "wt-ops-app-T-0048");
+    writeScenario({
+      writes: [
+        { path: "ext_shared.ini", content: "memory_limit=512M\n" },
+        { path: "src/ext-merge.txt", content: "merged with external links\n" },
+        { path: path.join(tmpBoard, "results", "T-0048.md"), content: makeResult({ id: "T-0048", round: 1, status: "done" }) },
+      ],
+    });
+
+    const del48 = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0048" } });
+    assert.equal(del48.isError, undefined, `T-0048 delegation failed: ${del48.content[0]?.text}`);
+    worktreeLinksToUnlink.push(path.join(wt48Dir, "ignored_deps"), path.join(wt48Dir, "ext_php"), path.join(wt48Dir, "ext_abs_php"));
+    const del48Text = del48.content[0]?.text ?? "";
+    assert.match(del48Text, /Worktree links.*ext_php/i, `missing ext_php in delegation reply:\n${del48Text}`);
+    assert.match(del48Text, /Worktree links.*ext_abs_php/i, `missing ext_abs_php in delegation reply:\n${del48Text}`);
+    assert.match(del48Text, /Worktree copies.*ext_shared\.ini/i, `missing ext_shared.ini copy in reply:\n${del48Text}`);
+    assert.match(del48Text, /source .*does-not-exist.*does not exist/i, `missing warning for nonexistent from:\n${del48Text}`);
+    assert.match(del48Text, /\.\.\/escape_php.*cannot contain "\.\."/i, `missing rejection for ../escape_php:\n${del48Text}`);
+    assert.match(del48Text, /sub\/\.\.\/inner_escape.*cannot contain "\.\."/i, `missing rejection for inner ..:\n${del48Text}`);
+    assert.match(del48Text, /skipped invalid worktree_links entry.*object entries require/i, `missing warning for malformed object:\n${del48Text}`);
+    assert.match(del48Text, /skipped invalid worktree_links entry.*expected a relative path string/i, `missing warning for non-string/object:\n${del48Text}`);
+
+    const { state: s48 } = await waitForTask(client, "T-0048");
+    assert.equal(s48.status, "finished");
+    assert.equal(fs.lstatSync(path.join(wt48Dir, "ext_php")).isSymbolicLink(), true, "ext_php must be a symlink/junction");
+    assert.equal(fs.readFileSync(path.join(wt48Dir, "ext_php", "witness-php.txt"), "utf8"), EXT_WITNESS_TEXT);
+    assert.equal(fs.lstatSync(path.join(wt48Dir, "ext_abs_php")).isSymbolicLink(), true, "ext_abs_php must be a symlink/junction");
+    assert.equal(fs.lstatSync(path.join(wt48Dir, "ext_shared.ini")).isSymbolicLink(), false, "ext_shared.ini must be a copy");
+    assert.equal(fs.readFileSync(path.join(wt48Dir, "ext_shared.ini"), "utf8"), "memory_limit=512M\n");
+    assert.equal(fs.readFileSync(extIniFile, "utf8"), EXT_INI_TEXT, "editing copied external file must NOT alter original");
+    assert.equal(fs.existsSync(path.join(wt48Dir, "ext_missing")), false, "missing source must not be created");
+    assert.deepEqual(s48.files.changed, ["src/ext-merge.txt"], `ignored external links/copies leaked into changed: ${JSON.stringify(s48.files.changed)}`);
+
+    const merge48 = runScript(WORKTREE_SCRIPT, ["T-0048", "merge"]);
+    assert.equal(merge48.status, 0, `merge T-0048 failed:\n${merge48.stdout}\n${merge48.stderr}`);
+    assert.match(merge48.stdout, /Unlinked worktree_links safely.*ext_php/, `merge should report unlinking ext_php:\n${merge48.stdout}`);
+    assert.equal(fs.existsSync(wt48Dir), false, "wt48Dir must be removed after merge");
+    assert.equal(fs.readFileSync(extWitness, "utf8"), EXT_WITNESS_TEXT, "external witness MUST survive merge intact");
+    assert.equal(fs.readFileSync(wtOpsWitness, "utf8"), WITNESS_TEXT, "in-project witness MUST survive merge intact");
+    runGit(wtOpsDir, ["-c", "user.name=claude", "-c", "user.email=claude@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "T-0048: integrate"]);
+
+    // Subcheck B: delegate T-0049, then remove ext_php from projects.json to test fallback scan too, then discard --yes.
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0049.md"),
+      makeTask({
+        id: "T-0049",
+        title: "External worktree_links discard test",
+        project: "wt-ops-app",
+        effort: "medium",
+        isolation: "worktree",
+        deliverables: ["src/ext-discard.txt"],
+      }),
+      "utf8"
+    );
+    const wt49Dir = path.join(tmpWorktreesDir, "wt-ops-app-T-0049");
+    writeScenario({
+      writes: [
+        { path: "src/ext-discard.txt", content: "to be discarded\n" },
+        { path: path.join(tmpBoard, "results", "T-0049.md"), content: makeResult({ id: "T-0049", round: 1, status: "done" }) },
+      ],
+    });
+
+    const del49 = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0049" } });
+    assert.equal(del49.isError, undefined, `T-0049 delegation failed: ${del49.content[0]?.text}`);
+    worktreeLinksToUnlink.push(path.join(wt49Dir, "ignored_deps"), path.join(wt49Dir, "ext_php"), path.join(wt49Dir, "ext_abs_php"));
+    const { state: s49 } = await waitForTask(client, "T-0049");
+    assert.equal(s49.status, "finished");
+    assert.equal(fs.lstatSync(path.join(wt49Dir, "ext_php")).isSymbolicLink(), true);
+
+    // Drop ext_php from projects.json to prove worktree.mjs fallback scan also unlinks external links safely.
+    writeProjectsConfig({
+      "demo-app": { env: { DEMO_PROJECT_VAR: "from-projects-json" }, minutes: 10 },
+      "wt-ops-app": { isolation: "worktree", worktree_links: ["ignored_deps", { path: "ext_abs_php", from: extPhpDir }] },
+    });
+
+    const discard49 = runScript(WORKTREE_SCRIPT, ["T-0049", "discard", "--yes"]);
+    assert.equal(discard49.status, 0, `discard T-0049 failed:\n${discard49.stdout}\n${discard49.stderr}`);
+    assert.match(discard49.stdout, /Unlinked worktree_links safely.*ext_php/, `discard should unlink ext_php via fallback scan:\n${discard49.stdout}`);
+    assert.equal(fs.existsSync(wt49Dir), false, "wt49Dir must be removed after discard");
+    assert.equal(branchExists(wtOpsDir, "bridge/T-0049"), false, "bridge/T-0049 must be deleted");
+    assert.equal(fs.readFileSync(extWitness, "utf8"), EXT_WITNESS_TEXT, "external witness MUST survive discard intact");
+    assert.equal(fs.readFileSync(extIniFile, "utf8"), EXT_INI_TEXT, "external file MUST survive discard intact");
+    assert.equal(fs.readFileSync(wtOpsWitness, "utf8"), WITNESS_TEXT, "in-project witness MUST survive discard intact");
+    return "external from linked/copied, invalid/missing warned, merge & discard preserved witness";
+  });
+
+  // 51. worktree.mjs list: lists active worktree, stale (closed) worktree, and stale orphan branch; read-only & discard hint works
+  await runCheck("[51/52] worktree.mjs list: active vs stale (closed & orphan branch), read-only, discard hint", async () => {
+    const listBase = path.join(tmpBase, "wt-list-env");
+    const listWork = path.join(listBase, "work");
+    const listBoard = path.join(listWork, "board");
+    const listLogs = path.join(listBoard, "logs");
+    const listProjectsRoot = path.join(listBase, "projects");
+    const listAppDir = path.join(listProjectsRoot, "list-app");
+    const listWorktreesDir = path.join(listBase, "worktrees");
+    const listProjectsConfig = path.join(listBase, "projects.json");
+
+    for (const sub of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) {
+      fs.mkdirSync(path.join(listBoard, sub), { recursive: true });
+    }
+    fs.copyFileSync(path.join(ROOT, "work", "PROTOCOL.md"), path.join(listWork, "PROTOCOL.md"));
+    for (const tpl of fs.readdirSync(path.join(ROOT, "work", "board", "templates"))) {
+      fs.copyFileSync(path.join(ROOT, "work", "board", "templates", tpl), path.join(listBoard, "templates", tpl));
+    }
+    initGitRepo(listWork);
+
+    fs.mkdirSync(listAppDir, { recursive: true });
+    fs.writeFileSync(path.join(listAppDir, "README.md"), "# list-app\n", "utf8");
+    initGitRepo(listAppDir);
+    const listHead = runGit(listAppDir, ["rev-parse", "HEAD"]).trim();
+    fs.writeFileSync(listProjectsConfig, JSON.stringify({ projects: { "list-app": { isolation: "worktree" } } }, null, 2), "utf8");
+
+    const listEnv = {
+      BRIDGE_WORK_DIR: listWork,
+      BRIDGE_PROJECTS_ROOT: listProjectsRoot,
+      BRIDGE_PROJECTS_CONFIG: listProjectsConfig,
+      BRIDGE_WORKTREES_DIR: listWorktreesDir,
+    };
+
+    // Empty check first.
+    const emptyRes = runScript(WORKTREE_SCRIPT, ["list"], listEnv);
+    assert.equal(emptyRes.status, 0, `empty worktree list failed:\n${emptyRes.stderr}`);
+    assert.match(emptyRes.stdout, /No worktrees or bridge\/\* branches found/i);
+
+    const listClient = await openGemini(listEnv);
+    try {
+      // T-0061: active worktree with uncommitted file, board status = to review (NOT stale).
+      fs.writeFileSync(
+        path.join(listBoard, "tasks", "T-0061.md"),
+        makeTask({ id: "T-0061", title: "Active worktree", project: "list-app", effort: "medium", isolation: "worktree", deliverables: ["active.txt"] }),
+        "utf8"
+      );
+      writeScenario({
+        writes: [
+          { path: "active.txt", content: "in progress\n" },
+          { path: path.join(listBoard, "results", "T-0061.md"), content: makeResult({ id: "T-0061", round: 1, status: "done" }) },
+        ],
+      });
+      const del61 = await listClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0061" } });
+      assert.equal(del61.isError, undefined, `T-0061 failed: ${del61.content[0]?.text}`);
+      const waitDeadline1 = Date.now() + 15000;
+      while (Date.now() < waitDeadline1) {
+        const stPath = path.join(listLogs, "T-0061.state.json");
+        if (fs.existsSync(stPath) && JSON.parse(fs.readFileSync(stPath, "utf8")).status !== "running") break;
+        await sleep(100);
+      }
+
+      // T-0062: clean worktree whose task is closed (verdict: approved) -> stale (closed).
+      fs.writeFileSync(
+        path.join(listBoard, "tasks", "T-0062.md"),
+        makeTask({ id: "T-0062", title: "Closed forgotten worktree", project: "list-app", effort: "medium", isolation: "worktree", deliverables: ["README.md"] }),
+        "utf8"
+      );
+      writeScenario({
+        writes: [{ path: path.join(listBoard, "results", "T-0062.md"), content: makeResult({ id: "T-0062", round: 1, status: "done" }) }],
+      });
+      const del62 = await listClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0062" } });
+      assert.equal(del62.isError, undefined, `T-0062 failed: ${del62.content[0]?.text}`);
+      const waitDeadline2 = Date.now() + 15000;
+      while (Date.now() < waitDeadline2) {
+        const stPath = path.join(listLogs, "T-0062.state.json");
+        if (fs.existsSync(stPath) && JSON.parse(fs.readFileSync(stPath, "utf8")).status !== "running") break;
+        await sleep(100);
+      }
+      fs.writeFileSync(path.join(listBoard, "reviews", "T-0062.md"), makeReview({ id: "T-0062", round: 1, verdict: "approved" }), "utf8");
+    } finally {
+      await listClient.close().catch(() => {});
+    }
+
+    // T-0063: orphan branch bridge/T-0063 with missing folder and no board task/state -> stale.
+    runGit(listAppDir, ["branch", "bridge/T-0063"]);
+
+    const branchesBefore = runGit(listAppDir, ["branch", "--list"]);
+    const listRes = runScript(WORKTREE_SCRIPT, ["list"], listEnv);
+    assert.equal(listRes.status, 0, `worktree.mjs list failed (${listRes.status}):\n${listRes.stdout}\n${listRes.stderr}`);
+    const out = listRes.stdout;
+
+    assert.match(out, new RegExp(`T-0061\\s*\\|\\s*list-app\\s*\\|\\s*bridge/T-0061\\s*\\|\\s*exists\\s*\\|\\s*${listHead.slice(0, 7)}\\s*\\|\\s*yes\\s*\\|\\s*to review\\s*\\|`), `missing T-0061 active row:\n${out}`);
+    assert.match(out, new RegExp(`T-0062\\s*\\|\\s*list-app\\s*\\|\\s*bridge/T-0062\\s*\\|\\s*exists\\s*\\|\\s*${listHead.slice(0, 7)}\\s*\\|\\s*no\\s*\\|\\s*closed\\s*\\|.*stale \\(closed\\)`), `missing T-0062 stale closed row:\n${out}`);
+    assert.match(out, new RegExp(`T-0063\\s*\\|\\s*list-app\\s*\\|\\s*bridge/T-0063\\s*\\|\\s*missing\\s*\\|\\s*${listHead.slice(0, 7)}\\s*\\|\\s*—\\s*\\|\\s*\\(none\\)\\s*\\|.*stale`), `missing T-0063 stale orphan row:\n${out}`);
+    assert.match(out, /node tools\/worktree\.mjs T-0062 discard --yes/, `missing discard hint for T-0062:\n${out}`);
+    assert.match(out, /node tools\/worktree\.mjs T-0063 discard --yes/, `missing discard hint for T-0063:\n${out}`);
+    assert.doesNotMatch(out, /node tools\/worktree\.mjs T-0061 discard --yes/, `active T-0061 must NOT be suggested for discard:\n${out}`);
+
+    // Verify list was strictly read-only.
+    assert.equal(runGit(listAppDir, ["branch", "--list"]), branchesBefore, "worktree.mjs list must not mutate git branches");
+
+    // Verify the suggested discard command actually cleans up the state-less orphan branch T-0063.
+    const disc63 = runScript(WORKTREE_SCRIPT, ["T-0063", "discard", "--yes"], listEnv);
+    assert.equal(disc63.status, 0, `discarding orphan T-0063 failed:\n${disc63.stdout}\n${disc63.stderr}`);
+    assert.equal(branchExists(listAppDir, "bridge/T-0063"), false, "bridge/T-0063 should be deleted");
+    return "active, stale closed & orphan branch listed accurately; read-only; orphan discard works";
+  });
+
+  // 52. board.mjs --check: custom fields declared in board/templates/*.md pass without warnings, while typos like proyecto: still fail
+  await runCheck("[52/52] board.mjs --check: custom template fields allowed without warning, proyecto: still fails", async () => {
+    const tplWork = path.join(tmpBase, "work-custom-tpl");
+    const tplBoard = path.join(tplWork, "board");
+    for (const sub of ["tasks", "results", "reviews", "rounds", "logs", "templates"]) {
+      fs.mkdirSync(path.join(tplBoard, sub), { recursive: true });
+    }
+    fs.copyFileSync(path.join(ROOT, "work", "PROTOCOL.md"), path.join(tplWork, "PROTOCOL.md"));
+
+    // Add custom fields to task, result, and review templates.
+    const taskTpl = fs
+      .readFileSync(path.join(ROOT, "work", "board", "templates", "task.md"), "utf8")
+      .replace(/^isolation:.*$/m, (m) => `${m}\npriority:              # custom user field\nmodule:                # custom user field`);
+    const resultTpl = fs
+      .readFileSync(path.join(ROOT, "work", "board", "templates", "result.md"), "utf8")
+      .replace(/^finished:.*$/m, (m) => `${m}\nduration_sec: 0        # custom user field`);
+    const reviewTpl = fs
+      .readFileSync(path.join(ROOT, "work", "board", "templates", "review.md"), "utf8")
+      .replace(/^reviewed:.*$/m, (m) => `${m}\nscore: 5               # custom user field`);
+    fs.writeFileSync(path.join(tplBoard, "templates", "task.md"), taskTpl, "utf8");
+    fs.writeFileSync(path.join(tplBoard, "templates", "result.md"), resultTpl, "utf8");
+    fs.writeFileSync(path.join(tplBoard, "templates", "review.md"), reviewTpl, "utf8");
+
+    // Task, result, and review using the custom template fields -> 0 errors, 0 warnings.
+    fs.writeFileSync(
+      path.join(tplBoard, "tasks", "T-0201.md"),
+      [
+        "---",
+        "id: T-0201",
+        "title: Custom template fields",
+        "created: 2026-01-01T00:00:00",
+        "planner: claude",
+        "executor: gemini",
+        "reviewer: claude",
+        "depends_on: []",
+        "project:",
+        "do_not_touch:",
+        "effort: medium",
+        "isolation:",
+        "priority: high",
+        "module: billing",
+        "---",
+        "",
+        "## Deliverables",
+        "- `README.md`: test",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tplBoard, "results", "T-0201.md"),
+      "---\nid: T-0201\nexecutor: gemini\nround: 1\nstatus: done\nfinished: 2026-01-01T00:01:00\nduration_sec: 42\n---\n\n## Summary\nDone.\n",
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(tplBoard, "reviews", "T-0201.md"),
+      "---\nid: T-0201\nreviewer: claude\nround: 1\nverdict: approved\nreviewed: 2026-01-01T00:02:00\nscore: 5\n---\n\n## Checks\n- [x] OK\n",
+      "utf8"
+    );
+
+    const env = { BRIDGE_WORK_DIR: tplWork };
+    const clean = runScript(BOARD_SCRIPT, ["--check"], env);
+    assert.equal(clean.status, 0, `custom template fields should exit 0:\n${clean.stdout}\n${clean.stderr}`);
+    assert.match(clean.stdout, /0 errors, 0 warnings/, `expected 0 errors & 0 warnings with custom template fields:\n${clean.stdout}`);
+
+    // Add a task with custom field + Spanish typo `proyecto:` -> priority OK, proyecto: still errors.
+    fs.writeFileSync(
+      path.join(tplBoard, "tasks", "T-0202.md"),
+      [
+        "---",
+        "id: T-0202",
+        "title: Typo alongside custom field",
+        "created: 2026-01-01T00:00:00",
+        "planner: claude",
+        "executor: gemini",
+        "reviewer: claude",
+        "depends_on: []",
+        "proyecto: demo-app",
+        "priority: low",
+        "---",
+        "",
+        "## Deliverables",
+        "- `README.md`: test",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    const withTypo = runScript(BOARD_SCRIPT, ["--check"], env);
+    assert.equal(withTypo.status, 1, `proyecto: must still exit 1:\n${withTypo.stdout}`);
+    assert.match(withTypo.stdout, /T-0202\.md \[proyecto\]:.*did you mean "project"/i, `missing proyecto error:\n${withTypo.stdout}`);
+    assert.doesNotMatch(withTypo.stdout, /\[priority\]/, `priority must not be warned:\n${withTypo.stdout}`);
+
+    // Even if someone accidentally put `proyecto:` in the template itself, it must never silence the typo check.
+    fs.writeFileSync(
+      path.join(tplBoard, "templates", "task.md"),
+      taskTpl.replace(/^priority:.*$/m, (m) => `${m}\nproyecto:`),
+      "utf8"
+    );
+    const evenInTpl = runScript(BOARD_SCRIPT, ["--check"], env);
+    assert.equal(evenInTpl.status, 1, "bridge typo inside template must still fail");
+    assert.match(evenInTpl.stdout, /T-0202\.md \[proyecto\]:.*did you mean "project"/i);
+    return "task/result/review template fields accepted (0 warnings); proyecto: still fails even if in template";
+  });
 } finally {
   await client?.close().catch(() => {});
   for (const link of worktreeLinksToUnlink.reverse()) {
@@ -3281,5 +3627,5 @@ try {
   await removeDirWithRetry(tmpBase);
 }
 
-console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 49 cycle tests passed.");
+console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 52 cycle tests passed.");
 process.exit(failures ? 1 : 0);

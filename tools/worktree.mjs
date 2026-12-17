@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Inspect, squash-merge, or discard the isolated git worktree of a delegated task.
+// Inspect, list, squash-merge, or discard isolated git worktrees of delegated tasks.
 // Reads task state and folder paths via tools/paths.mjs (no tokens, no shell, no commits in the project repo).
 //
+//   node tools/worktree.mjs list
 //   node tools/worktree.mjs T-NNNN diff
 //   node tools/worktree.mjs T-NNNN merge
 //   node tools/worktree.mjs T-NNNN discard [--yes]
@@ -12,13 +13,15 @@ import os from "node:os";
 import path from "node:path";
 import { WORK, BOARD, LOGS, PROJECTS_ROOT, PROJECTS_CONFIG, WORKTREES_DIR } from "./paths.mjs";
 import { header, readState, stateFile } from "./outcome.mjs";
+import { taskStatus } from "./board.mjs";
 
 const WIN = process.platform === "win32";
 const ID_RE = /^T-\d{4}$/;
 const ACTIONS = new Set(["diff", "merge", "discard"]);
 
 function usage() {
-  console.error("Usage: node tools/worktree.mjs T-NNNN <diff|merge|discard> [--yes]");
+  console.error("Usage: node tools/worktree.mjs list");
+  console.error("       node tools/worktree.mjs T-NNNN <diff|merge|discard> [--yes]");
   process.exit(2);
 }
 
@@ -106,19 +109,28 @@ function configuredWorktreeLinks(projectName) {
     if (!key) return [];
     const list = conf.projects[key]?.worktree_links;
     if (!Array.isArray(list)) return [];
-    return list.filter((x) => typeof x === "string" && x.trim());
+    const out = [];
+    for (const entry of list) {
+      if (typeof entry === "string" && entry.trim()) {
+        out.push(entry);
+      } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.path === "string" && entry.path.trim()) {
+        out.push(entry.path);
+      }
+    }
+    return out;
   } catch {
     return [];
   }
 }
 
 // Finds symlinks/junctions inside the worktree created for worktree_links (from projects.json, plus any
-// git-ignored symlink/junction pointing back into the original project folder).
+// git-ignored symlink/junction pointing outside the worktree).
 function findWorktreeLinks(projectDir, worktreeDir, projectName) {
   const found = new Map();
-  const recordIfSymlink = (relRaw, requireTargetInProject = false) => {
+  const recordIfSymlink = (relRaw, requireTargetOutsideWorktree = false) => {
     const cleaned = relRaw.trim().replace(/[\\/]+$/, "");
-    if (!cleaned || path.isAbsolute(cleaned)) return;
+    if (!cleaned || path.isAbsolute(cleaned) || (WIN && /^[a-zA-Z]:/.test(cleaned))) return;
+    if (cleaned.split(/[\\/]+/).includes("..")) return;
     const dest = path.resolve(worktreeDir, cleaned);
     const rel = path.relative(worktreeDir, dest);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
@@ -131,14 +143,18 @@ function findWorktreeLinks(projectDir, worktreeDir, projectName) {
       return;
     }
     if (!st.isSymbolicLink()) return;
-    if (requireTargetInProject) {
+    if (requireTargetOutsideWorktree) {
       let targetReal;
       try {
         targetReal = fs.realpathSync.native(dest);
       } catch {
-        return;
+        try {
+          targetReal = path.resolve(path.dirname(dest), fs.readlinkSync(dest));
+        } catch {
+          return;
+        }
       }
-      if (!isInsideOrSame(targetReal, projectDir)) return;
+      if (isInsideOrSame(targetReal, worktreeDir)) return;
     }
     found.set(normCase(dest), { rel: relPosix, abs: dest });
   };
@@ -147,7 +163,8 @@ function findWorktreeLinks(projectDir, worktreeDir, projectName) {
     recordIfSymlink(raw, false);
   }
 
-  // Fallback scan of git-ignored entries so links are still unlinked even if projects.json changed after delegation.
+  // Fallback scan of git-ignored entries so links are still unlinked even if projects.json changed after delegation
+  // (covers both links into the original project and links to external `from` targets outside the worktree).
   const ignoredOut = git(worktreeDir, ["status", "--porcelain=v1", "-z", "--ignored=matching"]);
   if (ignoredOut) {
     for (const entry of ignoredOut.split("\0")) {
@@ -269,6 +286,386 @@ function suggestedCommitMessage(taskId) {
   return `${taskId}: integrate changes from Gemini`;
 }
 
+function parseWorktreeListPorcelain(out) {
+  const items = [];
+  if (!out) return items;
+  let cur = null;
+  for (const rawLine of out.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (cur) items.push(cur);
+      cur = null;
+      continue;
+    }
+    if (line.startsWith("worktree ")) {
+      if (cur) items.push(cur);
+      cur = { dir: path.resolve(line.slice("worktree ".length).trim()), head: null, branch: null };
+    } else if (cur && line.startsWith("HEAD ")) {
+      cur.head = line.slice("HEAD ".length).trim();
+    } else if (cur && line.startsWith("branch ")) {
+      const ref = line.slice("branch ".length).trim();
+      cur.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+    }
+  }
+  if (cur) items.push(cur);
+  return items;
+}
+
+function readAllStates() {
+  const states = new Map();
+  if (!fs.existsSync(LOGS)) return states;
+  let files;
+  try {
+    files = fs.readdirSync(LOGS);
+  } catch {
+    return states;
+  }
+  for (const f of files) {
+    if (!f.endsWith(".state.json")) continue;
+    const taskId = f.slice(0, -".state.json".length);
+    const st = readState(taskId, LOGS);
+    if (st) states.set(taskId, st);
+  }
+  return states;
+}
+
+function discoverProjectRepos(extraProjectNames = []) {
+  const byReal = new Map();
+  const tryAddDir = (name, dir) => {
+    if (!dir || !fs.existsSync(path.join(dir, ".git"))) return;
+    const top = git(dir, ["rev-parse", "--show-toplevel"]);
+    if (top === null || !samePath(top.trim(), dir)) return;
+    const key = normCase(realPath(dir));
+    if (!byReal.has(key)) byReal.set(key, { name, dir });
+  };
+
+  if (fs.existsSync(PROJECTS_ROOT)) {
+    try {
+      for (const entry of fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name === ".git" || entry.name === "node_modules") continue;
+        tryAddDir(entry.name, path.join(PROJECTS_ROOT, entry.name));
+      }
+    } catch {}
+  }
+
+  for (const rawName of extraProjectNames) {
+    const n = (rawName ?? "").trim();
+    if (!n || /[\\/:]/.test(n) || n.includes("..") || n === ".") continue;
+    try {
+      const entries = fs.readdirSync(PROJECTS_ROOT, { withFileTypes: true });
+      const match = entries.find((d) => d.isDirectory() && d.name.toLowerCase() === n.toLowerCase());
+      if (match) tryAddDir(match.name, path.join(PROJECTS_ROOT, match.name));
+    } catch {}
+  }
+
+  return [...byReal.values()];
+}
+
+function boardStatusFor(taskId) {
+  if (!taskId || !ID_RE.test(taskId)) return "(none)";
+  const taskFile = path.join(BOARD, "tasks", `${taskId}.md`);
+  const resultFile = path.join(BOARD, "results", `${taskId}.md`);
+  const reviewFile = path.join(BOARD, "reviews", `${taskId}.md`);
+  if (!fs.existsSync(taskFile) && !fs.existsSync(resultFile) && !fs.existsSync(reviewFile)) {
+    return "(none)";
+  }
+  return taskStatus(resultFile, reviewFile);
+}
+
+function formatAge(timestampMs, nowMs = Date.now()) {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return "—";
+  const diffMs = Math.max(0, nowMs - timestampMs);
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "<1m";
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d`;
+}
+
+function formatTable(rows, cols) {
+  const width = Object.fromEntries(cols.map((c) => [c, Math.max(c.length, ...rows.map((r) => String(r[c] ?? "").length))]));
+  const line = (r) => cols.map((c, i) => (i < cols.length - 1 ? String(r[c] ?? "").padEnd(width[c]) : String(r[c] ?? ""))).join(" | ");
+  return [line(Object.fromEntries(cols.map((c) => [c, c]))), cols.map((c) => "-".repeat(width[c])).join("-+-"), ...rows.map(line)].join("\n");
+}
+
+function collectWorktreeInventory() {
+  const states = readAllStates();
+  const stateProjects = [];
+  for (const st of states.values()) {
+    if (st?.project) stateProjects.push(st.project);
+  }
+  const repos = discoverProjectRepos(stateProjects);
+
+  const entries = [];
+  const byProjBranch = new Map();
+  const byDir = new Map();
+
+  const register = (item) => {
+    entries.push(item);
+    if (item.project && item.branch) {
+      byProjBranch.set(`${item.project.toLowerCase()}::${item.branch}`, item);
+    }
+    if (item.dir) {
+      byDir.set(normCase(realPath(item.dir)), item);
+    }
+  };
+
+  // 1. Scan bridge/* branches and linked worktrees in every discovered project repo.
+  for (const repo of repos) {
+    const wtList = parseWorktreeListPorcelain(git(repo.dir, ["worktree", "list", "--porcelain"]));
+    const wtByBranch = new Map();
+    for (const wt of wtList) {
+      if (samePath(wt.dir, repo.dir)) continue;
+      if (wt.branch) wtByBranch.set(wt.branch, wt);
+    }
+
+    const refsOut = git(repo.dir, ["for-each-ref", "--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)", "refs/heads/bridge/"]);
+    if (refsOut) {
+      for (const rawLine of refsOut.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const [branch, sha, unixRaw] = line.split("\t");
+        if (!branch) continue;
+        const m = branch.match(/^bridge\/(T-\d{4})$/);
+        const taskId = m ? m[1] : null;
+        const st = taskId ? states.get(taskId) ?? null : null;
+        const stMatches = st && (st.project ?? "").toLowerCase() === repo.name.toLowerCase() && st.worktree?.branch === branch;
+        const wt = wtByBranch.get(branch);
+        const dir =
+          wt?.dir ||
+          (stMatches && st.worktree?.dir ? path.resolve(st.worktree.dir) : null) ||
+          (taskId ? path.join(WORKTREES_DIR, `${repo.name}-${taskId}`) : null);
+        const unixSec = Number(unixRaw);
+        register({
+          taskId,
+          project: repo.name,
+          projectDir: repo.dir,
+          branch,
+          branchExists: true,
+          branchSha: sha || null,
+          branchDateMs: Number.isFinite(unixSec) && unixSec > 0 ? unixSec * 1000 : NaN,
+          dir,
+          state: stMatches ? st : null,
+        });
+      }
+    }
+
+    // Any linked worktree under WORKTREES_DIR on another branch or detached HEAD.
+    for (const wt of wtList) {
+      if (samePath(wt.dir, repo.dir)) continue;
+      if (!isInside(wt.dir, WORKTREES_DIR)) continue;
+      if (byDir.has(normCase(realPath(wt.dir)))) continue;
+      const baseName = path.basename(wt.dir);
+      const m = baseName.match(/^.+-(T-\d{4})$/);
+      const taskId = m ? m[1] : null;
+      const st = taskId ? states.get(taskId) ?? null : null;
+      const stMatches = st && (st.project ?? "").toLowerCase() === repo.name.toLowerCase();
+      register({
+        taskId,
+        project: repo.name,
+        projectDir: repo.dir,
+        branch: wt.branch || "(detached)",
+        branchExists: Boolean(wt.branch),
+        branchSha: wt.head || null,
+        branchDateMs: NaN,
+        dir: wt.dir,
+        state: stMatches ? st : null,
+      });
+    }
+  }
+
+  // 2. Include recorded worktree states whose folder still exists even if the branch was already deleted.
+  for (const [taskId, st] of states) {
+    if (!st?.worktree?.branch && !st?.worktree?.dir) continue;
+    const project = st.project || null;
+    const branch = st.worktree.branch || `bridge/${taskId}`;
+    const dir = st.worktree.dir
+      ? path.resolve(st.worktree.dir)
+      : project
+        ? path.join(WORKTREES_DIR, `${project}-${taskId}`)
+        : null;
+    const existing =
+      (project && branch && byProjBranch.get(`${project.toLowerCase()}::${branch}`)) ||
+      (dir && byDir.get(normCase(realPath(dir))));
+    if (existing) {
+      if (!existing.state) existing.state = st;
+      continue;
+    }
+    if (!dir || !fs.existsSync(dir)) continue;
+    const repo = project ? repos.find((r) => r.name.toLowerCase() === project.toLowerCase()) : null;
+    register({
+      taskId,
+      project: repo?.name || project || "—",
+      projectDir: repo?.dir || null,
+      branch,
+      branchExists: false,
+      branchSha: null,
+      branchDateMs: NaN,
+      dir,
+      state: st,
+    });
+  }
+
+  // 3. Include any remaining folders directly inside WORKTREES_DIR (e.g. orphaned folders without branch or state).
+  if (fs.existsSync(WORKTREES_DIR)) {
+    let dirEntries = [];
+    try {
+      dirEntries = fs.readdirSync(WORKTREES_DIR, { withFileTypes: true });
+    } catch {}
+    for (const d of dirEntries) {
+      if (!d.isDirectory()) continue;
+      const subDir = path.join(WORKTREES_DIR, d.name);
+      if (byDir.has(normCase(realPath(subDir)))) continue;
+      let taskId = null;
+      let project = null;
+      let projectDir = null;
+      let branch = null;
+      let branchExists = false;
+      const nameMatch = d.name.match(/^(.+)-(T-\d{4})$/);
+      if (nameMatch) {
+        project = nameMatch[1];
+        taskId = nameMatch[2];
+      }
+      if (fs.existsSync(path.join(subDir, ".git"))) {
+        const wtBranch = git(subDir, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim();
+        if (wtBranch && wtBranch !== "HEAD") {
+          branch = wtBranch;
+          const bm = wtBranch.match(/^bridge\/(T-\d{4})$/);
+          if (bm) taskId = bm[1];
+        }
+        const wtCommon = git(subDir, ["rev-parse", "--git-common-dir"])?.trim();
+        if (wtCommon) {
+          const commonAbs = path.resolve(subDir, wtCommon);
+          if (path.basename(commonAbs).toLowerCase() === ".git") {
+            projectDir = path.dirname(commonAbs);
+            project = path.basename(projectDir);
+          }
+        }
+        if (projectDir && branch) {
+          branchExists = gitRun(projectDir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
+        }
+      }
+      const st = taskId ? states.get(taskId) ?? null : null;
+      register({
+        taskId,
+        project: project || "—",
+        projectDir,
+        branch: branch || (taskId ? `bridge/${taskId}` : null),
+        branchExists,
+        branchSha: null,
+        branchDateMs: NaN,
+        dir: subDir,
+        state: st,
+      });
+    }
+  }
+
+  return entries;
+}
+
+function listWorktrees() {
+  const entries = collectWorktreeInventory();
+  if (!entries.length) {
+    console.log("No worktrees or bridge/* branches found.");
+    return;
+  }
+
+  const nowMs = Date.now();
+  const rows = entries.map((e) => {
+    const dirExists = Boolean(e.dir && fs.existsSync(e.dir));
+    const folder = dirExists ? "exists" : "missing";
+    const branchText = e.branch ? (e.branchExists ? e.branch : `${e.branch} (missing)`) : "—";
+
+    let base = "—";
+    if (e.state?.worktree?.base) {
+      base = String(e.state.worktree.base).slice(0, 7);
+    } else if (e.projectDir && e.branchExists && e.branch) {
+      const mb = git(e.projectDir, ["merge-base", e.branch, "HEAD"])?.trim();
+      if (mb) base = mb.slice(0, 7);
+    } else if (dirExists && fs.existsSync(path.join(e.dir, ".git"))) {
+      const sh = git(e.dir, ["rev-parse", "--short", "HEAD"])?.trim();
+      if (sh) base = sh;
+    }
+
+    let uncommitted = "—";
+    if (dirExists && fs.existsSync(path.join(e.dir, ".git"))) {
+      const stOut = git(e.dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+      if (stOut !== null) uncommitted = parsePorcelainZ(stOut).length > 0 ? "yes" : "no";
+    }
+
+    const board = boardStatusFor(e.taskId);
+
+    let ts = Date.parse(e.state?.ended || e.state?.started || "");
+    if (!Number.isFinite(ts) && dirExists) {
+      try {
+        ts = fs.statSync(e.dir).mtimeMs;
+      } catch {}
+    }
+    if (!Number.isFinite(ts) && Number.isFinite(e.branchDateMs)) {
+      ts = e.branchDateMs;
+    }
+    const age = formatAge(ts, nowMs);
+
+    const isRunning = e.state?.status === "running";
+    let stale = false;
+    let note = "";
+    if (board === "closed") {
+      stale = true;
+      note = "stale (closed)";
+    } else if (board === "(none)" && !isRunning) {
+      stale = true;
+      note = "stale (no task)";
+    } else if (!e.state) {
+      stale = true;
+      note = "stale (no state)";
+    } else if (isRunning) {
+      note = "running";
+    }
+
+    const num = e.taskId ? parseInt(e.taskId.slice(2), 10) : 999999;
+    return {
+      _num: num,
+      _stale: stale,
+      _taskId: e.taskId,
+      _dir: e.dir,
+      task: e.taskId || "—",
+      project: e.project || "—",
+      branch: branchText,
+      folder,
+      base,
+      uncommitted,
+      board,
+      age,
+      note,
+    };
+  });
+
+  rows.sort((a, b) => a._num - b._num || a.project.localeCompare(b.project) || a.branch.localeCompare(b.branch));
+
+  const cols = ["task", "project", "branch", "folder", "base", "uncommitted", "board", "age", "note"];
+  console.log(formatTable(rows, cols));
+
+  const staleRows = rows.filter((r) => r._stale);
+  if (staleRows.length) {
+    console.log("\nStale worktree(s) found. To discard:");
+    const seenCmds = new Set();
+    for (const r of staleRows) {
+      if (r._taskId && ID_RE.test(r._taskId)) {
+        const cmd = `  node tools/worktree.mjs ${r._taskId} discard --yes`;
+        if (!seenCmds.has(cmd)) {
+          seenCmds.add(cmd);
+          console.log(cmd);
+        }
+      } else if (r._dir) {
+        console.log(`  (orphan folder without task id: ${r._dir})`);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- CLI parsing
 const rawArgs = process.argv.slice(2);
 const positionals = [];
@@ -278,29 +675,52 @@ for (const a of rawArgs) {
   else if (a.startsWith("-")) usage();
   else positionals.push(a);
 }
+if (positionals.length === 1 && positionals[0] === "list" && !yesFlag) {
+  listWorktrees();
+  process.exit(0);
+}
 if (positionals.length !== 2) usage();
 const [taskId, action] = positionals;
 if (!ID_RE.test(taskId) || !ACTIONS.has(action)) usage();
 if (yesFlag && action !== "discard") usage();
 
 const state = readState(taskId, LOGS);
-if (!state) {
+let proj;
+let branch;
+let base;
+let worktreeDir;
+
+if (state) {
+  if (!state.worktree?.branch || !state.worktree?.base) {
+    fail(`${taskId}: this task did not run in an isolated git worktree.`);
+  }
+  if (!state.project) {
+    fail(`${taskId}: task state has no project name.`);
+  }
+  if ((action === "merge" || action === "discard") && state.status === "running") {
+    fail(`${taskId}: Gemini is still marked as running. Wait until it finishes before running "${action}".`);
+  }
+  proj = resolveProjectDir(state.project);
+  branch = state.worktree.branch;
+  base = state.worktree.base;
+  worktreeDir = path.resolve(state.worktree.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
+} else if (action === "discard") {
+  // Allow discarding an orphaned worktree or bridge/T-NNNN branch even if its state file was removed.
+  const matches = collectWorktreeInventory().filter((e) => e.taskId === taskId && e.projectDir);
+  if (matches.length === 0) {
+    fail(`${taskId}: no run recorded (${path.relative(WORK, stateFile(taskId, LOGS))}). Was it delegated?`);
+  }
+  if (matches.length > 1) {
+    fail(`${taskId}: multiple projects have a worktree or branch for ${taskId} (${matches.map((m) => m.project).join(", ")}); clean up manually.`);
+  }
+  const m = matches[0];
+  proj = { dir: m.projectDir, name: m.project };
+  branch = m.branch || `bridge/${taskId}`;
+  base = null;
+  worktreeDir = path.resolve(m.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
+} else {
   fail(`${taskId}: no run recorded (${path.relative(WORK, stateFile(taskId, LOGS))}). Was it delegated?`);
 }
-if (!state.worktree?.branch || !state.worktree?.base) {
-  fail(`${taskId}: this task did not run in an isolated git worktree.`);
-}
-if (!state.project) {
-  fail(`${taskId}: task state has no project name.`);
-}
-if ((action === "merge" || action === "discard") && state.status === "running") {
-  fail(`${taskId}: Gemini is still marked as running. Wait until it finishes before running "${action}".`);
-}
-
-const proj = resolveProjectDir(state.project);
-const branch = state.worktree.branch;
-const base = state.worktree.base;
-const worktreeDir = path.resolve(state.worktree.dir || path.join(WORKTREES_DIR, `${proj.name}-${taskId}`));
 
 if (samePath(worktreeDir, proj.dir)) {
   fail(`Refusing to operate: worktree path resolves to the original project folder (${proj.dir}).`);
@@ -512,7 +932,7 @@ if (action === "discard") {
   if (!yesFlag) {
     console.log(`Dry run — nothing was removed for ${taskId} (${proj.name}).`);
     if (links.length) {
-      console.log(`  Would unlink worktree_links (originals in ${proj.dir} untouched): ${links.map((l) => l.rel).join(", ")}`);
+      console.log(`  Would unlink worktree_links (originals untouched): ${links.map((l) => l.rel).join(", ")}`);
     }
     if (dirExists) {
       console.log(`  Would remove worktree: ${worktreeDir}${dirtyCount ? ` (${dirtyCount} uncommitted change(s))` : ""}`);

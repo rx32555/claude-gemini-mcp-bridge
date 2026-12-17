@@ -1,5 +1,5 @@
 {
-  "_help": "Copy to config/projects.json (setup.mjs creates an empty one). One entry per sibling project folder used in a task's `project:`. env = variables set for Gemini; path_prepend = folders put first in PATH (absolute or relative to the project folder); minutes = agy time limit for that project (integer 5-120; default AGY_MINUTES); isolation = \"worktree\" to run each task in an isolated git worktree on branch bridge/T-NNNN, or \"none\" (default; a task header's `isolation:` overrides this); worktree_links = git-ignored relative paths from the original project to expose in the worktree (folders as junction/symlink — shared; files as copies). Read on every delegation: no restart needed. Never put passwords or tokens here.",
+  "_help": "Copy to config/projects.json (setup.mjs creates an empty one). One entry per sibling project folder used in a task's `project:`. env = variables set for Gemini; path_prepend = folders put first in PATH (absolute or relative to the project folder); minutes = agy time limit for that project (integer 5-120; default AGY_MINUTES); isolation = \"worktree\" to run each task in an isolated git worktree on branch bridge/T-NNNN, or \"none\" (default; a task header's `isolation:` overrides this); worktree_links = git-ignored paths to expose in the worktree (folders as junction/symlink — shared; files as copies): either a relative path string from the original project or { \"path\": \"<rel in worktree, no ..>\", \"from\": \"<relative to original project or absolute>\" }. Read on every delegation: no restart needed. Never put passwords or tokens here.",
   "projects": {
     "my-app": {
       "env": {
@@ -15,7 +15,11 @@
       "worktree_links": [
         "node_modules",
         ".venv",
-        "config/local.json"
+        "config/local.json",
+        {
+          "path": "php",
+          "from": "../shared-tools/php"
+        }
       ]
     }
   }

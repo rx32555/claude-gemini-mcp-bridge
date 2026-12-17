@@ -136,9 +136,12 @@ Things learned while building and using the bridge. Versions matter: these were 
 
 - **Links vs copies (`worktree_links`)**: git worktrees only check out tracked files from `HEAD`; uncommitted edits and
   git-ignored dependencies (`node_modules`, `.venv`, local configs) are absent. Entries listed in `worktree_links` (in
-  `config/projects.json`) are only applied when git ignores them in the worktree (`git check-ignore`): folders are
-  linked into the worktree (shared with the original project — writes inside them affect the original), and files are
-  copied (isolated per worktree). Tracked, unignored, or missing paths are skipped with a warning.
+  `config/projects.json`) can be a relative path string from the original project or an object
+  `{ "path": "<rel in worktree>", "from": "<relative to original project or absolute>" }` (letting worktrees link
+  sibling/external runtimes without `..` in `path`). Entries are only applied when git ignores `path` in the worktree
+  (`git check-ignore`): folders are linked into the worktree (shared with the source — writes inside them affect the
+  original target), and files are copied (isolated per worktree). Tracked, unignored, missing, or malformed entries are
+  skipped with a warning.
 - **`.gitignore` trailing slash on macOS/Linux vs Windows**: on Windows, `fs.symlinkSync(src, dest, "junction")` creates
   an NTFS directory junction without needing administrator privileges or Developer Mode, and git treats a junction as a
   directory (so both `node_modules` and `node_modules/` in `.gitignore` match it). On macOS and Linux, a directory
@@ -146,9 +149,13 @@ Things learned while building and using the bridge. Versions matter: these were 
   ignore the symlink (`git check-ignore` fails and `git status` would show it as untracked). Write ignored folder names
   without a trailing slash (`node_modules`, `.venv`) so `worktree_links` works across platforms.
 - **Unlinking before `git worktree remove`**: before removing a worktree (`merge` or `discard --yes`), `tools/worktree.mjs`
-  explicitly removes every symlink/junction from `worktree_links` (and any git-ignored symlink pointing into the original
-  project) via `fs.lstatSync` + `fs.unlinkSync`. On Windows (Node 22+) and POSIX, `fs.unlinkSync` deletes only the
-  junction/symlink itself without recursing into the target, guaranteeing the original folder's contents stay intact.
+  explicitly removes every symlink/junction from `worktree_links` (both strings and `{ path, from }` objects, plus any
+  git-ignored symlink pointing outside the worktree) via `fs.lstatSync` + `fs.unlinkSync`. On Windows (Node 22+) and
+  POSIX, `fs.unlinkSync` deletes only the junction/symlink itself without recursing into the target, guaranteeing the
+  original folder's contents stay intact.
+- **Listing and auditing worktrees (`worktree.mjs list`)**: `node tools/worktree.mjs list` is read-only and scans
+  `BRIDGE_WORKTREES_DIR`, recorded task states, and `bridge/*` branches across git repos in `BRIDGE_PROJECTS_ROOT`,
+  flagging worktrees belonging to `closed` or untracked tasks as `stale` with suggested `discard --yes` commands.
 - **Read-only `diff` with untracked files**: `tools/worktree.mjs T-NNNN diff` runs `git read-tree HEAD` and `git add -A`
   against a temporary `GIT_INDEX_FILE` in `os.tmpdir()` and then `git diff --cached` against the base commit. That shows
   modified, deleted, and brand-new untracked files without modifying the worktree's real index or working tree.

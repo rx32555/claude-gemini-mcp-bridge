@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `worktree_links` entries in `config/projects.json` now accept `{ "path": "...", "from": "..." }` objects in addition to relative path strings: `path` is a relative destination inside the worktree (without `..`) and `from` is resolved relative to the original project folder or as an absolute path (allowing external/sibling runtimes). `tools/worktree.mjs` recognizes and unlinks external links safely without touching their targets.
+- `node tools/worktree.mjs list`: read-only table of worktrees in `BRIDGE_WORKTREES_DIR` and `bridge/T-NNNN` branches across projects, showing folder existence, base commit, uncommitted changes, board status, and age, flagging stale worktrees (`closed` or untracked tasks) and suggesting `discard --yes`.
+- `setup.mjs` now includes `BRIDGE_WORKTREES_DIR` in `PATH_ENV_KEYS`, offers it as an optional prompt showing the current or default folder, and preserves it on re-runs.
 - Live view in the browser: the `gemini` server serves a styled, self-updating page of Gemini's progress on
   `127.0.0.1` only (read-only, strict CSP, all text escaped); `gemini_delegate_task`, `gemini_status` and `gemini_wait`
   give its address, and CLAUDE.md says to open it in the app's browser panel by default. `BRIDGE_LIVE_VIEW=0` turns it
@@ -22,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub issue form templates (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and pull request template (`.github/pull_request_template.md`).
 
 ### Changed
+- `tools/board.mjs --check` (`tools/check-board.mjs`) now treats custom header fields declared in the workspace's `board/templates/{task,result,review}.md` as known fields (no warnings), while still flagging misspelled fields resembling built-in bridge fields.
 - Live view SSE stream now stays open after a task finishes (with keepalive heartbeats) and the page opens `EventSource`
   even for finished tasks, automatically emitting `reset` and following subsequent rounds without reloading.
 - **Minimum Node.js is now 22** (was 20): the pinned `@modelcontextprotocol/server-filesystem` (the `board` server)

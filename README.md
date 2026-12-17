@@ -77,8 +77,8 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
 | `tools/watch.mjs [T-NNNN]` | Colored live view of what Gemini is doing, for a terminal (respects `NO_COLOR` and disables color when piped): shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` | Creates `board/tasks/T-NNNN.md` from `board/templates/task.md` with the next free number across the workspace (never overwrites). |
-| `tools/board.mjs [--check]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers). |
-| `tools/worktree.mjs T-NNNN <diff\|merge\|discard> [--yes]` | Inspect (`diff`, including untracked files), squash-merge into the project (`merge`, staged for Claude to commit), or discard (`discard --yes`) the git worktree of an isolated task. |
+| `tools/board.mjs [--check]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers; custom fields in `board/templates/*.md` count as known). |
+| `tools/worktree.mjs list` / `T-NNNN <diff\|merge\|discard> [--yes]` | List active and stale worktrees and `bridge/*` branches (`list`, read-only), or inspect (`diff`, including untracked files), squash-merge (`merge`, staged for Claude to commit), or discard (`discard --yes`) an isolated task's worktree. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
 | `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, worktree isolation and `tools/worktree.mjs`, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
@@ -108,10 +108,15 @@ parallel, or for large or risky changes).
   (default: `~/.claude-gemini-bridge/worktrees`, outside synced folders).
 - **What a worktree does not carry**: uncommitted changes in the original project (the bridge warns on delegation) and
   git-ignored files or folders (`node_modules`, `.venv`, local configs). To expose git-ignored paths in the worktree,
-  list their relative paths under `"worktree_links"` in `config/projects.json`: folders are linked (NTFS junction on
-  Windows, symlink on macOS/Linux — **shared** with the original project), and files are copied (isolated). On macOS and
-  Linux, omit the trailing `/` in `.gitignore` (write `node_modules`, not `node_modules/`) so git ignores directory
-  symlinks too.
+  list them under `"worktree_links"` in `config/projects.json`:
+  - A relative path string (e.g. `"node_modules"`, `"config/local.json"`) points to the same path in the original project.
+  - An object `{ "path": "php", "from": "../shared-tools/php" }` maps a relative destination inside the worktree (`path`,
+    no `..`) to a source resolved against the **original** project folder or an absolute path (`from`, which may live
+    outside the project).
+  Folders are linked (NTFS junction on Windows, symlink on macOS/Linux — **shared** with the source), and files are
+  copied (isolated). `path` must be git-ignored in the worktree; missing or malformed entries are skipped with a warning.
+  On macOS and Linux, omit the trailing `/` in `.gitignore` (write `node_modules`, not `node_modules/`) so git ignores
+  directory symlinks too.
 - **Review → integrate → commit**:
   1. Inspect all changes (including new untracked files) without modifying the worktree: `node tools/worktree.mjs T-NNNN diff`.
      If you request another round (`verdict: changes`), the bridge reuses the same worktree and branch.
@@ -120,8 +125,11 @@ parallel, or for large or risky changes).
      if the project has uncommitted changes in touched files or if `HEAD` does not contain the base commit; on conflict it
      leaves everything intact to resolve).
   3. To throw away a task's worktree and branch completely: `node tools/worktree.mjs T-NNNN discard` (dry run), then
-     `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders are unlinked safely before removal, never deleting the
-     original folder's contents.
+     `node tools/worktree.mjs T-NNNN discard --yes`. Linked folders (including external `from` targets) are unlinked
+     safely before removal, never deleting the original folder's contents.
+  4. To audit all worktrees in `BRIDGE_WORKTREES_DIR` and `bridge/T-NNNN` branches across projects (read-only):
+     `node tools/worktree.mjs list`. It flags stale worktrees (from `closed` or untracked tasks) and prints the
+     `discard --yes` command to clean them up.
 
 ### Safety features
 
@@ -157,7 +165,7 @@ optional):
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |
 | `BRIDGE_PROJECTS_CONFIG` | `config/projects.json` | Per-project environment file |
-| `BRIDGE_WORKTREES_DIR` | `~/.claude-gemini-bridge/worktrees` | Folder where isolated git worktrees are created |
+| `BRIDGE_WORKTREES_DIR` | `~/.claude-gemini-bridge/worktrees` | Folder where isolated git worktrees are created (also offered as an optional prompt by `setup.mjs`) |
 | `BRIDGE_PROTECT` | — | Extra files/folders for the integrity check (separated by `;` on Windows, `:` elsewhere) |
 | `BRIDGE_MAX_DEPTH` | `1` | Loop guard depth |
 
