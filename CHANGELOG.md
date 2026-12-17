@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-18
+
 ### Added
 - `node tools/board.mjs --prune-logs [--older-than <days>] [--yes]`: dry-run by default (lists files and space to free; `--yes` deletes), pruning old per-run JSON logs (`T-NNNN-gemini-*.json`, `T-NNNN-claude-review-*.json`) of closed (`approved`) non-running tasks in `board/logs/` older than N days (default 30) while always preserving the most recent log per task, `.state.json`, `.live.txt`, open/running tasks, and everything outside `board/logs/`.
 
@@ -119,7 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.2.0...v1.3.0

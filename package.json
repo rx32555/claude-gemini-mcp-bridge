@@ -1,6 +1,6 @@
 {
   "name": "claude-gemini-mcp-bridge",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "MCP bridge that lets Claude plan and review while Gemini (Google Antigravity CLI, agy) executes, coordinated through a shared Markdown board.",
   "license": "MIT",
   "private": true,
