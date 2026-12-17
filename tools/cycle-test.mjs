@@ -23,6 +23,7 @@ if (!fs.existsSync(FAKE_AGY)) {
 }
 
 const { connect } = await import(pathToFileURL(path.join(ROOT, "tools", "mcp-client.mjs")).href);
+const { clampWaitSeconds } = await import(pathToFileURL(path.join(ROOT, "tools", "outcome.mjs")).href);
 
 let failures = 0;
 const good = (t) => console.log(`    \x1b[32m✓\x1b[0m ${t}`);
@@ -323,7 +324,7 @@ try {
   client = await openGemini();
 
   // 1. Task in work/ with effort: medium in header + wait.mjs exit 0 and model: line
-  await runCheck("[1/10] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
+  await runCheck("[1/13] work/ task with header effort: medium, state model/usage, and wait.mjs", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0001.md"),
       makeTask({
@@ -364,7 +365,7 @@ try {
   });
 
   // 2. Call effort overrides header; invalid effort and level-less AGY_MODEL fail without launching fake-agy
-  await runCheck("[2/10] call effort override, invalid effort, and AGY_MODEL without level", async () => {
+  await runCheck("[2/13] call effort override, invalid effort, and AGY_MODEL without level", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0002.md"),
       makeTask({
@@ -408,7 +409,7 @@ try {
   });
 
   // 3. Files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)
-  await runCheck("[3/10] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
+  await runCheck("[3/13] files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0003.md"),
       makeTask({
@@ -449,7 +450,7 @@ try {
   });
 
   // 4. Rounds: review with verdict: changes + note -> round 2, r1.result.md & notes.md saved
-  await runCheck("[4/10] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
+  await runCheck("[4/13] rounds: verdict changes + note -> round 2, r1.result.md and notes.md", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "reviews", "T-0001.md"),
       makeReview({ id: "T-0001", round: 1, verdict: "changes", notes: "Update greeting to round 2." }),
@@ -484,7 +485,7 @@ try {
   });
 
   // 5. Project task: cwd in sibling project, result on central board, projects.json env, per-project lock
-  await runCheck("[5/10] project task: cwd, central result, projects.json env, and per-project lock", async () => {
+  await runCheck("[5/13] project task: cwd, central result, projects.json env, and per-project lock", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0004.md"),
       makeTask({
@@ -537,7 +538,7 @@ try {
   });
 
   // 6. Integrity check: modifying workspace PROTOCOL.md triggers ALERT
-  await runCheck("[6/10] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
+  await runCheck("[6/13] integrity: modifying PROTOCOL.md triggers ALERT", async () => {
     const protocolPath = path.join(tmpWork, "PROTOCOL.md");
     const originalProtocol = fs.readFileSync(protocolPath, "utf8");
     fs.writeFileSync(
@@ -570,7 +571,7 @@ try {
   });
 
   // 7. Nonexistent model -> status: failed with agy's error
-  await runCheck("[7/10] nonexistent model fails with agy error", async () => {
+  await runCheck("[7/13] nonexistent model fails with agy error", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0007.md"),
       makeTask({
@@ -598,7 +599,7 @@ try {
   });
 
   // 8. board.mjs shows all expected derived statuses
-  await runCheck("[8/10] board.mjs derives expected task statuses", async () => {
+  await runCheck("[8/13] board.mjs derives expected task statuses", async () => {
     // T-0001: review r1 changes + result r2 done -> to review
     // T-0002: add review r1 approved -> closed
     fs.writeFileSync(path.join(tmpBoard, "reviews", "T-0002.md"), makeReview({ id: "T-0002", round: 1, verdict: "approved" }), "utf8");
@@ -628,7 +629,7 @@ try {
   });
 
   // 9. Local bridge.mjs wins over poisoned mcp-servers.json, and sentinel AGY_PATH in env/config is never launched
-  await runCheck("[9/10] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
+  await runCheck("[9/13] local connect ignores poisoned mcp-servers.json args and sentinel AGY_PATH", async () => {
     const sentinelBridgeHit = path.join(tmpBase, "sentinel-bridge.hit");
     const sentinelAgyHit = path.join(tmpBase, "sentinel-agy.hit");
     const sentinelBridge = path.join(tmpBase, "sentinel-bridge.mjs");
@@ -732,7 +733,7 @@ try {
   });
 
   // 10. Unresolved BRIDGE_WORK_DIR (Windows 8.3 short path, macOS /var, or symlink) gives clean changed paths without .. or board/logs/
-  await runCheck("[10/10] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
+  await runCheck("[10/13] unresolved BRIDGE_WORK_DIR yields clean relative paths without .. or board/logs/", async () => {
     const alias = unresolvedWorkAlias(rawTmpWork, tmpWork, path.join(tmpBase, "work-link"));
     if (!alias) return "skipped — no unresolved path alias available on this system";
 
@@ -775,10 +776,214 @@ try {
     }
     return `clean paths via ${alias.kind}`;
   });
+
+  // 11. gemini_wait: short timeout -> still running (<= seconds + 2 s), second call -> final outcome with model: (across instances)
+  await runCheck("[11/13] gemini_wait: short wait -> still running (<= seconds+2s), next call -> final report with model:", async () => {
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0011.md"),
+      makeTask({
+        id: "T-0011",
+        title: "gemini_wait multi-call test",
+        effort: "medium",
+        deliverables: ["projects/demo/t11.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      delayMs: 7500,
+      writes: [
+        { path: "projects/demo/t11.txt", content: "waited\n" },
+        { path: "board/results/T-0011.md", content: makeResult({ id: "T-0011", round: 1, status: "done" }) },
+      ],
+      usage: { input_tokens: 1800, output_tokens: 420, thinking_tokens: 210, cache_read_tokens: 600, total_tokens: 2220 },
+      response: "Completed T-0011 after delay.",
+    });
+
+    const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0011" } });
+    assert.equal(del.isError, undefined, `T-0011 delegation failed: ${del.content[0]?.text}`);
+
+    // Call gemini_wait from a separate bridge instance to verify disk-based waiting.
+    const observerClient = await openGemini();
+    try {
+      const t0 = Date.now();
+      const wait1 = await observerClient.callTool({ name: "gemini_wait", arguments: { task_id: "T-0011", seconds: 5 } });
+      const elapsed1 = Date.now() - t0;
+      const text1 = wait1.content[0]?.text ?? "";
+      assert.equal(wait1.isError, undefined, `first gemini_wait errored: ${text1}`);
+      assert.ok(elapsed1 >= 4500, `first gemini_wait returned too early (${elapsed1} ms)`);
+      assert.ok(elapsed1 <= 7000, `first gemini_wait exceeded seconds + 2 s: ${elapsed1} ms`);
+      assert.match(text1, /still running/i, `expected "still running", got:\n${text1}`);
+      assert.match(text1, /another bridge instance/i, `expected cross-instance note, got:\n${text1}`);
+      assert.match(text1, /gemini_wait\("T-0011"\)/, `expected retry hint, got:\n${text1}`);
+
+      const t1 = Date.now();
+      const wait2 = await observerClient.callTool({ name: "gemini_wait", arguments: { task_id: "T-0011", seconds: 10 } });
+      const elapsed2 = Date.now() - t1;
+      const text2 = wait2.content[0]?.text ?? "";
+      assert.equal(wait2.isError, undefined, `second gemini_wait errored: ${text2}`);
+      assert.ok(elapsed2 <= 12000, `second gemini_wait exceeded seconds + 2 s: ${elapsed2} ms`);
+      assert.match(text2, /^Verdict: ok\r?\n/, `expected Verdict: ok first line, got:\n${text2}`);
+      assert.match(text2, /T-0011: finished/, `expected finished summary, got:\n${text2}`);
+      assert.match(text2, /model:\s*gemini-4-neon-medium/, `expected model line, got:\n${text2}`);
+      assert.match(text2, /1,800/, `expected usage tokens, got:\n${text2}`);
+      assert.match(text2, /bridge integrity: ok/, `expected integrity ok, got:\n${text2}`);
+      return `still running in ${(elapsed1 / 1000).toFixed(1)}s, finished in ${(elapsed2 / 1000).toFixed(1)}s`;
+    } finally {
+      await observerClient.close().catch(() => {});
+    }
+  });
+
+  // 12. gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped to 5-50
+  await runCheck("[12/13] gemini_wait: unrecorded task, invalid id, and out-of-range seconds clamped", async () => {
+    assert.equal(clampWaitSeconds(undefined), 50);
+    assert.equal(clampWaitSeconds(null), 50);
+    assert.equal(clampWaitSeconds(1), 5);
+    assert.equal(clampWaitSeconds(-10), 5);
+    assert.equal(clampWaitSeconds(0), 5);
+    assert.equal(clampWaitSeconds(25), 25);
+    assert.equal(clampWaitSeconds(50), 50);
+    assert.equal(clampWaitSeconds(999), 50);
+
+    const tMissing = Date.now();
+    const missing = await client.callTool({ name: "gemini_wait", arguments: { task_id: "T-9999" } });
+    const missingMs = Date.now() - tMissing;
+    const missingText = missing.content[0]?.text ?? "";
+    assert.equal(missing.isError, undefined, `unrecorded task should return clear message, got error: ${missingText}`);
+    assert.ok(missingMs < 2000, `unrecorded task took too long: ${missingMs} ms`);
+    assert.match(missingText, /^Verdict: no record\r?\n/, `expected Verdict: no record, got:\n${missingText}`);
+    assert.match(missingText, /no run recorded/i, `expected clear no-record message, got:\n${missingText}`);
+
+    const invalid = await client.callTool({ name: "gemini_wait", arguments: { task_id: "BAD-1" } });
+    assert.equal(invalid.isError, true, "invalid task_id must fail");
+    assert.match(invalid.content[0]?.text ?? "", /Invalid task_id/i);
+
+    fs.writeFileSync(
+      path.join(tmpBoard, "tasks", "T-0012.md"),
+      makeTask({
+        id: "T-0012",
+        title: "gemini_wait clamping test",
+        deliverables: ["projects/demo/t12.txt"],
+      }),
+      "utf8"
+    );
+    writeScenario({
+      delayMs: 6500,
+      writes: [
+        { path: "projects/demo/t12.txt", content: "clamped\n" },
+        { path: "board/results/T-0012.md", content: makeResult({ id: "T-0012", round: 1, status: "done" }) },
+      ],
+    });
+    const del = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0012" } });
+    assert.equal(del.isError, undefined, `T-0012 delegation failed: ${del.content[0]?.text}`);
+
+    // Below minimum (1 -> clamped to 5 s)
+    const tLow = Date.now();
+    const waitLow = await client.callTool({ name: "gemini_wait", arguments: { task_id: "T-0012", seconds: 1 } });
+    const elapsedLow = Date.now() - tLow;
+    const lowText = waitLow.content[0]?.text ?? "";
+    assert.equal(waitLow.isError, undefined, `low seconds call errored: ${lowText}`);
+    assert.ok(elapsedLow >= 4500, `seconds=1 was not clamped up to 5 s (${elapsedLow} ms)`);
+    assert.ok(elapsedLow <= 7000, `seconds=1 (clamped to 5) exceeded 5 + 2 s (${elapsedLow} ms)`);
+    assert.match(lowText, /still running/i);
+    assert.match(lowText, /waited 5 s/);
+
+    // Above maximum (999 -> clamped to 50 s, accepted without schema error)
+    const waitHigh = await client.callTool({ name: "gemini_wait", arguments: { task_id: "T-0012", seconds: 999 } });
+    const highText = waitHigh.content[0]?.text ?? "";
+    assert.equal(waitHigh.isError, undefined, `high seconds call errored: ${highText}`);
+    assert.match(highText, /^Verdict: ok\r?\n/, `expected Verdict: ok after finish, got:\n${highText}`);
+    assert.match(highText, /model:\s*gemini-4-neon-xhigh/);
+    return `no-record in ${missingMs}ms, seconds=1 clamped to 5s (${(elapsedLow / 1000).toFixed(1)}s), seconds=999 accepted`;
+  });
+
+  // 13. Fixed-state parity: wait.mjs, gemini_status, and gemini_wait match pre-refactor baseline (and gemini_wait ignores BRIDGE_DEPTH=1)
+  await runCheck("[13/13] fixed-state parity for wait.mjs, gemini_status, and gemini_wait (incl. BRIDGE_DEPTH=1)", async () => {
+    const fixedState = {
+      task_id: "T-0099",
+      started: "2026-01-01T10:00:00.000Z",
+      ended: "2026-01-01T10:02:30.000Z",
+      status: "finished",
+      round: 2,
+      project: "demo-app",
+      minutes: 20,
+      model: "gemini-4-neon-high",
+      agy_status: "SUCCESS",
+      usage: { input_tokens: 12345, output_tokens: 678, thinking_tokens: 234, cache_read_tokens: 9000 },
+      integrity: "ok",
+      files: {
+        measured: true,
+        changed: ["src/a.js", "src/extra.js", "src/locked.js"],
+        edited_by_gemini: ["src/a.js", "src/extra.js"],
+        outside_deliverables: ["src/extra.js"],
+        do_not_touch: [],
+        do_not_touch_by_command: ["src/locked.js"],
+        do_not_touch_untraced: [],
+      },
+      steps: ["read_file src/a.js · 0.1 s", "write_file src/a.js · 0.2 s"],
+      log: "board/logs/T-0099-gemini-2026-01-01T10-00-00-000Z.json",
+      response: "All done.\nSecond line.",
+    };
+    fs.writeFileSync(path.join(tmpLogs, "T-0099.state.json"), JSON.stringify(fixedState, null, 2), "utf8");
+    const fixedRes = path.join(tmpBoard, "results", "T-0099.md");
+    fs.writeFileSync(
+      fixedRes,
+      "---\nid: T-0099\nexecutor: gemini\nround: 2\nstatus: done\nfinished: 2026-01-01T10:02:00\n---\n\n## Summary\nDone.\n",
+      "utf8"
+    );
+    const fixedMtime = new Date("2026-01-01T10:02:00.000Z");
+    fs.utimesSync(fixedRes, fixedMtime, fixedMtime);
+    fs.writeFileSync(path.join(tmpBoard, "rounds", "T-0099.r1.result.md"), "---\nround: 1\n---\n", "utf8");
+
+    const expectedWait = [
+      "T-0099: finished in 2.5 min · round 2 · project demo-app · agy status: SUCCESS",
+      "   model: gemini-4-neon-high · tokens: input 12,345, output 678 (thinking 234), cache read 9,000",
+      "   result: from this round · status: done · round: 2 · 0.1 KB",
+      "   previous rounds saved: board/rounds/T-0099.r1.result.md",
+      "   bridge integrity: ok",
+      "   files changed (3; git status before and after): src/a.js, src/extra.js, src/locked.js",
+      "   edited with Gemini's tools: src/a.js, src/extra.js",
+      "   ⚠ outside Deliverables (includes anything someone else changed there during the task): src/extra.js",
+      "   ⚠ do_not_touch paths changed and a Gemini command names them: src/locked.js",
+      "   log: board/logs/T-0099-gemini-2026-01-01T10-00-00-000Z.json",
+      "   agy reply (start): All done.",
+      "     Second line.",
+    ].join("\n");
+
+    const expectedStatus = [
+      "T-0099: finished · round 2 · project demo-app · started 2026-01-01T10:00:00.000Z · ended 2026-01-01T10:02:30.000Z · result on board: yes",
+      "   model: gemini-4-neon-high · tokens: input 12,345, output 678 (thinking 234), cache read 9,000",
+      "   files changed (3; git status before and after): src/a.js, src/extra.js, src/locked.js",
+      "   edited with Gemini's tools: src/a.js, src/extra.js",
+      "   ⚠ outside Deliverables (includes anything someone else changed there during the task): src/extra.js",
+      "   ⚠ do_not_touch paths changed and a Gemini command names them: src/locked.js",
+      "   tools used (2): read_file, write_file",
+      "   log: board/logs/T-0099-gemini-2026-01-01T10-00-00-000Z.json",
+      "   agy reply: All done.",
+      "Second line.",
+    ].join("\n");
+
+    const waitRes = runScript(WAIT_SCRIPT, ["T-0099"]);
+    assert.equal(waitRes.status, 1, `expected wait.mjs exit 1, got ${waitRes.status}`);
+    assert.equal(waitRes.stdout.replace(/\r\n/g, "\n").trimEnd(), expectedWait, "wait.mjs output drifted from baseline");
+
+    const statusRes = await client.callTool({ name: "gemini_status", arguments: { task_id: "T-0099" } });
+    assert.equal(statusRes.isError, undefined);
+    assert.equal(statusRes.content[0]?.text, expectedStatus, "gemini_status output drifted from baseline");
+
+    const depth1Client = await openGemini({ BRIDGE_DEPTH: "1" });
+    try {
+      const waitToolRes = await depth1Client.callTool({ name: "gemini_wait", arguments: { task_id: "T-0099" } });
+      assert.equal(waitToolRes.isError, undefined, `gemini_wait should not be blocked by BRIDGE_DEPTH=1: ${waitToolRes.content[0]?.text}`);
+      assert.equal(waitToolRes.content[0]?.text, `Verdict: needs attention\n${expectedWait}`, "gemini_wait output mismatch");
+    } finally {
+      await depth1Client.close().catch(() => {});
+    }
+    return "exact match for wait.mjs, gemini_status, and gemini_wait";
+  });
 } finally {
   await client?.close().catch(() => {});
   await removeDirWithRetry(tmpBase);
 }
 
-console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 10 cycle tests passed.");
+console.log(failures ? `\n    ${failures} cycle test(s) failed.` : "\n    All 13 cycle tests passed.");
 process.exit(failures ? 1 : 0);

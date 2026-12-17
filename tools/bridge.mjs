@@ -22,6 +22,19 @@ import path from "node:path";
 // Agents launched by the bridge work ONLY in the workspace (or in the task's project folder): tools/, .agents/ and
 // config/ stay out. The workspace is <repo>/work or BRIDGE_WORK_DIR (see paths.mjs).
 import { ROOT, WORK, BOARD, LOGS, ROUNDS, PROJECTS_CONFIG, PROTECT } from "./paths.mjs";
+import {
+  clampWaitSeconds,
+  formatOutcome,
+  formatStaleRunning,
+  formatStatus,
+  formatStillRunning,
+  header,
+  liveFile,
+  readState,
+  resultIsFresh,
+  resultState,
+  stateFile,
+} from "./outcome.mjs";
 
 // Folder that holds the sibling projects: tasks with `project:` work in one of its subfolders.
 const PROJECTS_ROOT = path.resolve(process.env.BRIDGE_PROJECTS_ROOT || path.join(ROOT, ".."));
@@ -78,23 +91,6 @@ function validateTask(task_id) {
   if (!ID_RE.test(task_id)) return `Invalid task_id: "${task_id}". Expected format: T-0001.`;
   if (!fs.existsSync(boardPath("tasks", `${task_id}.md`))) return `board/tasks/${task_id}.md does not exist`;
   return null;
-}
-
-// Fields of the YAML header (between the first two `---` lines) of a board file. Only flat `key: value` pairs;
-// whatever follows ` #` is a comment (the templates use that).
-function header(file) {
-  const t = fs.readFileSync(file, "utf8").replace(/^﻿/, "");
-  const m = t.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-  const fields = {};
-  if (!m) return fields;
-  for (const line of m[1].split(/\r?\n/)) {
-    const c = line.match(/^([A-Za-z_][\w-]*)\s*:(.*)$/);
-    if (!c) continue;
-    let v = c[2].replace(/(^|\s)#.*$/, "").trim();
-    if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1).trim();
-    fields[c[1]] = v;
-  }
-  return fields;
 }
 
 // Project name -> { dir, name }. Empty = work/. Otherwise it must be a folder that exists directly in PROJECTS_ROOT:
@@ -631,49 +627,6 @@ function filesChanged(task_id, dir, before, stdout) {
   };
 }
 
-function shortList(l, max = 30) {
-  return l.slice(0, max).join(", ") + (l.length > max ? ` … and ${l.length - max} more` : "");
-}
-
-// Lines for gemini_status (wait.mjs prints the same).
-function fileLines(a) {
-  if (!a) return [];
-  if (!a.measured) return [`   files changed: could not be measured (${a.reason})`];
-  const l = [`   files changed (${a.changed.length}; git status before and after): ${a.changed.length ? shortList(a.changed) : "none"}`];
-  if (a.edited_by_gemini?.length) l.push(`   edited with Gemini's tools: ${shortList(a.edited_by_gemini)}`);
-  if (a.outside_deliverables.length) l.push(`   ⚠ outside Deliverables (includes anything someone else changed there during the task): ${shortList(a.outside_deliverables)}`);
-  if (a.do_not_touch.length) l.push(`   ⛔ Gemini edited do_not_touch paths: ${shortList(a.do_not_touch)}`);
-  if (a.do_not_touch_by_command?.length) l.push(`   ⚠ do_not_touch paths changed and a Gemini command names them: ${shortList(a.do_not_touch_by_command)}`);
-  if (a.do_not_touch_untraced?.length) l.push(`   · do_not_touch paths changed with no trace of Gemini (parallel work?): ${shortList(a.do_not_touch_untraced)}`);
-  return l;
-}
-
-// Model and tokens of a run, from its state (wait.mjs prints the same): what each effort level costs.
-function usageLine(d) {
-  const u = d.usage;
-  const n = (x) => Number(x ?? 0).toLocaleString("en-US");
-  if (!d.model && !u) return "";
-  return (
-    `   model: ${d.model ?? "agy's default"}` +
-    (u ? ` · tokens: input ${n(u.input_tokens)}, output ${n(u.output_tokens)} (thinking ${n(u.thinking_tokens)}), cache read ${n(u.cache_read_tokens)}` : "")
-  );
-}
-
-// Is the result from this round? Gemini writes the result and agy keeps closing its reply for 30-60 s; in round 2 the
-// file already existed from round 1.
-function resultIsFresh(task_id, started) {
-  try {
-    return fs.statSync(boardPath("results", `${task_id}.md`)).mtimeMs >= Date.parse(started) - 2000;
-  } catch {
-    return false;
-  }
-}
-
-function resultState(task_id, started) {
-  if (!fs.existsSync(boardPath("results", `${task_id}.md`))) return "no";
-  return !started || resultIsFresh(task_id, started) ? "yes" : "yes, from a previous round";
-}
-
 // ------------------------------------------------ rounds: what Claude asked and what Gemini delivered in each one
 // board/rounds/ is written only by the bridge when delegating: T-NNNN.notes.md (the note of each round) and
 // T-NNNN.rN.result.md (the result of round N, copied before Gemini replaces it in the next round).
@@ -709,24 +662,6 @@ function roundText(round, rounds) {
     : `This is round 1 (round: 1 in the result header). Do not modify ${rounds}.`;
 }
 
-function stateFile(task_id) {
-  return path.join(LOGS, `${task_id}.state.json`);
-}
-
-// Readable progress of the current round (followed by `node tools/watch.mjs` in a terminal, no tokens).
-function liveFile(task_id) {
-  return path.join(LOGS, `${task_id}.live.txt`);
-}
-
-function lastLines(file, n) {
-  try {
-    const l = fs.readFileSync(file, "utf8").trimEnd().split(/\r?\n/);
-    return { total: l.length, last: l.slice(-n) };
-  } catch {
-    return { total: 0, last: [] };
-  }
-}
-
 function saveState(task_id, data) {
   fs.mkdirSync(LOGS, { recursive: true });
   fs.writeFileSync(stateFile(task_id), JSON.stringify({ task_id, ...data }, null, 2), "utf8");
@@ -739,7 +674,7 @@ function registerGemini(server) {
       title: "Delegate a board task to Gemini",
       description:
         "Launches Gemini (Antigravity CLI, `agy -p`) in the background to execute board/tasks/<task_id>.md. Returns at once. " +
-        "Gemini writes its report to board/results/<task_id>.md. Check progress with gemini_status, or wait with tools/wait.mjs. " +
+        "Gemini writes its report to board/results/<task_id>.md. Wait with tools/wait.mjs (in a terminal) or gemini_wait (without a terminal), or check gemini_status. " +
         "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/. " +
         "Reasoning effort: the task header's `effort:` or this call's `effort` (low, medium, high, xhigh); empty = the configured model.",
       inputSchema: {
@@ -852,7 +787,7 @@ function registerGemini(server) {
           (roundError
             ? `Note: the round could not be saved in board/rounds/ (${roundError}).\n`
             : `This round's note is in board/rounds/${task_id}.notes.md${saved ? `; the previous result, in ${saved}` : ""}.\n`) +
-          `To wait without polling (no tokens): run \`node "${path.join(ROOT, "tools", "wait.mjs")}" ${task_id}\` in the background; ` +
+          `To wait without polling (no tokens): run \`node "${path.join(ROOT, "tools", "wait.mjs")}" ${task_id}\` in the background (or call gemini_wait("${task_id}") if you have no terminal); ` +
           "it returns when Gemini finishes, with the status, the result and the files changed." +
           (gitBefore ? "" : `\nNote: ${proj.dir} is not a git repository; files changed will not be measured.`)
       );
@@ -874,41 +809,53 @@ function registerGemini(server) {
           : [];
       if (!ids.length) return ok("No runs recorded.");
       const blocks = ids.map((id) => {
-        let d = jobs.get(id);
-        if (!d && fs.existsSync(stateFile(id))) d = JSON.parse(fs.readFileSync(stateFile(id), "utf8"));
-        if (!d) return `${id}: no run recorded · result on board: ${resultState(id, null)}`;
-        const result = resultState(id, d.started);
-        const running = d.status === "running";
-        // statusText is only for display: d may be the live object in `jobs` and is not modified.
-        let statusText = d.status;
-        if (running && !jobs.has(id)) {
-          // Launched by another bridge process: still running while within its time limit.
-          const minutes = (Date.now() - Date.parse(d.started)) / 60000;
-          statusText =
-            minutes < (d.minutes ?? AGY_MINUTES) + 2
-              ? "running (launched from another bridge instance)"
-              : "unknown (the bridge restarted during the run)";
-        }
-        if (running && result === "yes") statusText += " · result ready, closing (agy is finishing its reply)";
-        let progress = "";
-        if (running) {
-          const { total, last } = lastLines(liveFile(id), 5);
-          if (total > 1) progress = `   progress (${total - 1} lines; live: node tools/watch.mjs ${id}):\n${last.map((l) => `     ${l}`).join("\n")}`;
-        }
-        return [
-          `${id}: ${statusText}${d.round ? ` · round ${d.round}` : ""}${d.project ? ` · project ${d.project}` : ""} · started ${d.started}${d.ended ? ` · ended ${d.ended}` : ""} · result on board: ${result}`,
-          d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
-          usageLine(d),
-          ...fileLines(d.files),
-          progress,
-          d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",
-          d.log ? `   log: ${d.log}` : "",
-          d.response ? `   agy reply: ${d.response}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n");
+        const d = readState(id, LOGS) ?? jobs.get(id);
+        const inMemory = Boolean(d && jobs.get(id)?.started === d.started);
+        return formatStatus(id, d, { inMemory, defaultMinutes: AGY_MINUTES, boardDir: BOARD, logsDir: LOGS });
       });
       return ok(blocks.join("\n\n"));
+    }
+  );
+
+  server.registerTool(
+    "gemini_wait",
+    {
+      title: "Wait for Gemini to finish a task",
+      description:
+        "Waits inside the server until a delegated task finishes or a short timeout elapses (default 50 s, clamped to 5–50 s), " +
+        "so clients without a terminal do not poll gemini_status in a loop. Returns the full outcome report (same as tools/wait.mjs, " +
+        "with a verdict first line) when finished, or a 'still running' update with the latest live progress lines so you can call " +
+        "gemini_wait again. Reads state from disk, so it also works for tasks launched by another bridge instance.",
+      inputSchema: {
+        task_id: z.string().describe("Task id, e.g. T-0001"),
+        seconds: z.number().optional().describe("Seconds to wait before returning if still running (default 50, clamped to 5–50)"),
+      },
+    },
+    async ({ task_id, seconds }) => {
+      if (!ID_RE.test(task_id)) return fail(`Invalid task_id: "${task_id}". Expected format: T-0001.`);
+      const waitSeconds = clampWaitSeconds(seconds);
+      const readLatest = (prev = null) => readState(task_id, LOGS) ?? jobs.get(task_id) ?? prev;
+      let d = readLatest();
+      if (!d) {
+        return ok(formatOutcome(task_id, null, { workDir: WORK, boardDir: BOARD, logsDir: LOGS, includeVerdict: true }).text);
+      }
+      const limit = Number(d.minutes ?? AGY_MINUTES);
+      const deadline = Date.now() + waitSeconds * 1000;
+      const pollMs = 500;
+      while (d.status === "running") {
+        const minutes = (Date.now() - Date.parse(d.started)) / 60000;
+        if (minutes > limit + 2) {
+          return ok(formatStaleRunning(task_id, d, { defaultMinutes: AGY_MINUTES, includeVerdict: true }).text);
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          const inMemory = Boolean(jobs.get(task_id)?.started === d.started);
+          return ok(formatStillRunning(task_id, d, { waitSeconds, boardDir: BOARD, logsDir: LOGS, inMemory }));
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+        d = readLatest(d);
+      }
+      return ok(formatOutcome(task_id, d, { workDir: WORK, boardDir: BOARD, logsDir: LOGS, includeVerdict: true }).text);
     }
   );
 

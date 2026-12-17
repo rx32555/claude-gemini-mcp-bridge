@@ -41,7 +41,7 @@ const serverEnv = {
   CLAUDE_PATH: path.join(ROOT, "tools", "__nonexistent-claude__"),
 };
 const expected = {
-  gemini: ["gemini_delegate_task", "gemini_status", "gemini_ask"],
+  gemini: ["gemini_delegate_task", "gemini_status", "gemini_wait", "gemini_ask"],
   claude: ["claude_ask", "claude_review_task"],
   board: ["read_text_file", "write_file", "list_directory"],
 };
@@ -64,6 +64,9 @@ for (const [name, tools] of Object.entries(expected)) {
       else bad(`gemini_ask did not reject an invalid effort: ${e.content[0]?.text}`);
       const s = await client.callTool({ name: "gemini_status", arguments: {} });
       good(`gemini_status answers (${s.content[0].text.split(/\r?\n/)[0].slice(0, 60)})`);
+      const w = await client.callTool({ name: "gemini_wait", arguments: { task_id: "X-1" } });
+      if (w.isError && /Invalid task_id/.test(w.content[0].text)) good("gemini_wait rejects an invalid task id");
+      else bad(`gemini_wait did not reject an invalid id: ${w.content[0]?.text}`);
     }
   } catch (e) {
     bad(`server ${name} did not start: ${e.message}`);

@@ -58,6 +58,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 |---|---|---|---|
 | `gemini` | Claude | `gemini_delegate_task` | Runs a task with `agy -p` in the background |
 | | | `gemini_status` | Running/finished, last steps, files changed, integrity check |
+| | | `gemini_wait` | Waits inside the server (up to 50 s per call) for a task to finish; for clients without a terminal |
 | | | `gemini_ask` | Quick read-only question to Gemini (`agy` in `plan` mode) |
 | `claude` | Antigravity | `claude_ask` | Read-only question to `claude -p` |
 | | | `claude_review_task` | Claude reviews a task; it can only write to `board/reviews/` |
@@ -72,7 +73,7 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 | `tools/board.mjs` | Table with the status of every task. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
-| `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, integrity, `wait.mjs`, and `board.mjs`. |
+| `tools/cycle-test.mjs` | Full-cycle integration test (`npm run test:cycle`) in a temp folder using `tools/fake-agy.mjs`: effort levels, files changed / `do_not_touch`, rounds, sibling projects, integrity, `wait.mjs`, `gemini_wait`, and `board.mjs`. |
 | `tools/fake-agy.mjs` | Offline test double for `agy` driven by a scenario JSON file (`FAKE_AGY_SCENARIO`). Never uses the network. |
 | `gemini-account.cmd` | Windows menu to sign in, sign out or switch the Google account `agy` uses (and so the bridge), and to see the current account and remaining quota. English, or Spanish on a Spanish-region Windows (`BRIDGE_LANG=en\|es` forces one). Elsewhere: `agy login`, `agy logout`, `agy login --status`, `agy usage`. |
 
@@ -84,7 +85,7 @@ Run `npm test` to execute both `tools/selftest.mjs` and `tools/cycle-test.mjs` o
 `gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`). Put `effort: medium` (or `low`, `high`, `xhigh`) in a task header,
 or pass `effort` to `gemini_delegate_task` / `gemini_ask`, and the bridge swaps the level at the end of `AGY_MODEL` for
 that run; without it, `AGY_MODEL` is used as is. It is still just `--model`: no other flag. Higher levels cost a lot more
-quota and time (see the guidance in [`CLAUDE.md`](CLAUDE.md)); `gemini_status` and `tools/wait.mjs` show the model and
+quota and time (see the guidance in [`CLAUDE.md`](CLAUDE.md)); `gemini_status`, `gemini_wait` and `tools/wait.mjs` show the model and
 the tokens each run used.
 
 ### Safety features

@@ -12,10 +12,14 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
 1. Write `work/board/tasks/T-NNNN.md` from `work/board/templates/task.md` (next free number). Concrete deliverables,
    checkable acceptance criteria, the checks Gemini must run, and limits.
 2. Call `gemini_delegate_task` (MCP server `gemini`). It returns at once.
-3. **Do not poll through the model** (it spends tokens): run `node tools/wait.mjs T-NNNN` in the background; it returns
-   when Gemini finishes, with the status, the round, the files changed and any warning. For the user to follow along,
-   `node tools/watch.mjs T-NNNN` in a terminal shows the live progress. If you really must look mid-run, one
-   `gemini_status` (it includes the last 5 steps), no more than once every 40 s.
+3. **Do not poll `gemini_status` in a loop** (it spends tokens):
+   - **With a terminal** (Claude Code or Claude Desktop's Code tab): run `node tools/wait.mjs T-NNNN` in the background;
+     it returns when Gemini finishes, with the status, the round, the files changed and any warning.
+   - **Without a terminal** (e.g. Claude Desktop chat): call `gemini_wait` (`task_id`, optional `seconds`, max 50). It
+     waits inside the server and returns either the final report or a "still running" progress update; call it again
+     until Gemini finishes.
+   For the user to follow along, `node tools/watch.mjs T-NNNN` in a terminal shows the live progress. If you really must
+   look mid-run, one `gemini_status` (it includes the last 5 steps), no more than once every 40 s.
 4. Review: read the result, look at the diff and **re-run the key checks yourself**. What Gemini's result says is its
    own account until you verify it. Look at the files changed: ⚠ outside Deliverables (may be your own parallel work) and
    ⛔ if Gemini edited a `do_not_touch:` path (put that field in the task header whenever you edit the same tree in
@@ -39,7 +43,7 @@ from low to xhigh, and xhigh took 9 times as long as high, all with the right an
   failed for lack of reasoning at a lower level (not because the task was vague: fix the task instead).
 - `low`: trivial checks only.
 
-`gemini_status` and `wait.mjs` show the model and the tokens each run used. A level the model family lacks (Carbon has
+`gemini_status`, `gemini_wait` and `wait.mjs` show the model and the tokens each run used. A level the model family lacks (Carbon has
 no `xhigh`) makes agy fail at once without spending quota.
 
 ### Other projects
