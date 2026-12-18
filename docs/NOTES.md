@@ -55,7 +55,9 @@ Things learned while building and using the bridge. Versions matter: these were 
 - Before launching `agy -p` in `gemini_delegate_task`, the bridge runs `agy usage` with a 20 s timeout (disabled with
   `AGY_QUOTA_CHECK=0`), stores `quota_before` in the task's state, refuses to launch when the minimum of the group's
   windows is `0%`, and adds a `Note:` warning below `AGY_QUOTA_WARN` (default `15`, with an extra suggestion to lower
-  effort on `xhigh`).
+  effort on `xhigh`). When the run finishes, if `AGY_QUOTA_CHECK` is on, the bridge runs `agy usage` once more (same
+  20 s timeout; failures or parse errors are silently ignored) and stores `quota_after` in the state before writing
+  `■ END` and saving the finished state.
 - If a run fails with a quota error (`RESOURCE_EXHAUSTED`, `quota reached`, etc., e.g.
   `RESOURCE_EXHAUSTED (code 429): Individual quota reached. … Resets in 109h37m3s.`), `tools/outcome.mjs` detects it
   and surfaces a `⛔ quota exhausted · resets in … (<local time>)` line in `gemini_status` (with `task_id`),
@@ -250,10 +252,35 @@ Things learned while building and using the bridge. Versions matter: these were 
   runs of `setup.mjs` pass `force: true` to bypass the cache and report newer releases at the end. Set
   `BRIDGE_UPDATE_CHECK=0` to disable all update checks (no git, no network, no cache I/O).
 
-- **Startup MCP `instructions`**: before connecting, `tools/bridge.mjs gemini` calls `readCachedUpdate({ root: ROOT })`
-  synchronously (zero network, respects `BRIDGE_UPDATE_CHECK=0`) comparing the cached `latest` tag against the current
-  `package.json` version. Only when a newer release is cached does it pass `instructions` to `new McpServer(...)` so the
-  client receives the update notice immediately on connect and asks the user whether to apply it.
+- **Startup MCP `instructions`**: before connecting, `tools/bridge.mjs gemini` builds its `McpServer` `instructions`
+  from two independent parts: (1) the closing protocol (`Usage` + `Suggestions`, included by default unless
+  `BRIDGE_CLOSING_PROTOCOL=0`), and (2) the cached update notice from `readCachedUpdate({ root: ROOT })` (synchronous,
+  zero network, respects `BRIDGE_UPDATE_CHECK=0`) when a newer release is cached. If both are active they are joined
+  with a blank line; if neither applies, `instructions` is omitted.
+
+## Closing protocol (MCP instructions and existing workspaces)
+
+- **Why the rule lives in MCP `instructions`**: a Claude session working inside a sibling project folder does **not**
+  read the bridge's `CLAUDE.md` (and Claude Desktop in chat mode does not read repository files automatically either).
+  Every MCP client, however, receives the `gemini` server's `instructions` on connect, so putting the concise closing
+  protocol there guarantees Claude always knows to close with `Usage` and lettered `Suggestions` (and carry unanswered
+  items into `SUGGESTIONS.md`). Set `BRIDGE_CLOSING_PROTOCOL=0` to turn it off without affecting update notices.
+- **Why Gemini's `## Suggestions` rule is also in the delegation prompt**: `setup.mjs --update` intentionally never
+  overwrites existing workspaces (or external `BRIDGE_WORK_DIR` folders), so existing `board/templates/result.md` files
+  do not automatically receive the new `## Suggestions` section. Including the instruction directly in `bridge.mjs`'s
+  delegation prompt (both workspace and sibling-project prompts) ensures Gemini includes `## Suggestions` on every
+  workspace, new or existing.
+- **Multi-round token totals, post-run quota, and suggestions preview (`tools/outcome.mjs`)**: each completed round
+  appends `{ round, model, usage }` to `rounds_usage` in `T-NNNN.state.json` (preserving earlier rounds when delegating
+  round 2+, including falling back to a legacy round-1 state's `usage`). `tools/wait.mjs`, `gemini_wait`, and
+  `gemini_status` (with `task_id`, when finished) format a `Usage:` line showing this round's tokens, the summed task
+  total across all recorded rounds when there are multiple rounds, and `quota_after` (falling back to `quota_before`),
+  followed by a preview of the result's `## Suggestions` section (capped at 15 lines with `… see result` when longer) so
+  Claude can review Gemini's suggestions without opening the result file first.
+- **`board.mjs` integration**: `tools/board.mjs --check` (`tools/check-board.mjs`) emits a non-blocking warning when a
+  `status: done` result lacks `## Suggestions`, and `tools/board.mjs` prints `Open suggestions (SUGGESTIONS.md): N` at
+  the bottom whenever `<workDir>/SUGGESTIONS.md` exists, counting unchecked `- [ ]` / `* [ ]` lines outside fenced code
+  blocks.
 - **Safe `--update`, rollback, and ZIP conversion (`setup.mjs`)**:
   - Before changing any files, `runUpdate` checks: (1) `engines.node` in `@{u}:package.json` against `process.versions.node`
     (supporting standard semver range comparators and `||`), (2) active `running` task states in the configured workspace's

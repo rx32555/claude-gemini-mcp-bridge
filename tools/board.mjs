@@ -86,6 +86,27 @@ export function table(rows) {
   return [line(Object.fromEntries(cols.map((c) => [c, c]))), cols.map((c) => "-".repeat(width[c])).join("-+-"), ...rows.map(line)].join("\n");
 }
 
+// Counts open checklist items (`- [ ] <text>` or `* [ ] <text>`, skipping fenced code blocks) in <workDir>/SUGGESTIONS.md.
+export function countOpenSuggestions(workDir = WORK) {
+  const file = path.join(workDir, "SUGGESTIONS.md");
+  if (!fs.existsSync(file)) return null;
+  try {
+    const content = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    let open = 0;
+    let inFence = false;
+    for (const line of content.split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence && /^\s*[-*]\s+\[\s\]\s+\S/.test(line)) open++;
+    }
+    return { file, open };
+  } catch {
+    return null;
+  }
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -241,4 +262,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   }
   const rows = tasks();
   console.log(rows.length ? table(rows) : "There are no tasks on the board.");
+  const sug = countOpenSuggestions(WORK);
+  if (sug) {
+    console.log(`\nOpen suggestions (SUGGESTIONS.md): ${sug.open}`);
+  }
 }

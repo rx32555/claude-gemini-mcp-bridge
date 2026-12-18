@@ -51,9 +51,14 @@ wizard keeps your existing configuration by default.
 
 1. Claude writes `work/board/tasks/T-NNNN.md`: goal, deliverables, acceptance criteria, checks to run, limits.
 2. Claude calls `gemini_delegate_task`. The bridge launches `agy -p` in the background and returns at once with a local `Live view: http://127.0.0.1:<port>/T-NNNN` URL (openable in Claude Desktop's browser panel or any browser, streaming updates via SSE; `node tools/watch.mjs` is the colored terminal alternative).
-3. Gemini does the work and writes `work/board/results/T-NNNN.md`.
-4. Claude reviews (re-running the key checks itself) and writes `work/board/reviews/T-NNNN.md`: approved, or changes for
-   a new round (max. 3). Each round's note and previous result are kept in `work/board/rounds/`.
+3. Gemini does the work and writes `work/board/results/T-NNNN.md` (including a `## Suggestions` section for ideas, side
+   fixes, or untested items, without implementing them).
+4. Claude reviews (re-running the key checks itself), writes `work/board/reviews/T-NNNN.md` (approved, or changes for a
+   new round, max. 3; each round's note and previous result are kept in `work/board/rounds/`), and closes the task with
+   a **Usage** line (Claude's usage when available + Gemini's tokens across rounds and remaining quota) and a lettered
+   **Suggestions** block (merging its own ideas with vetted ones from Gemini; unanswered items are tracked in
+   `SUGGESTIONS.md` in the workspace). This closing protocol is delivered automatically via the `gemini` MCP server's
+   startup `instructions` (set `BRIDGE_CLOSING_PROTOCOL=0` to disable).
 
 The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md); Claude's guide is
 [`CLAUDE.md`](CLAUDE.md).
@@ -74,10 +79,10 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 
 | Script | What it does |
 |---|---|
-| `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, files changed, warnings). Run it in the background instead of polling. |
+| `tools/wait.mjs T-NNNN` | Waits until Gemini finishes and prints the outcome (status, round, `Usage:` across rounds + quota, `## Suggestions` preview, files changed, warnings). Run it in the background instead of polling. |
 | `tools/watch.mjs [T-NNNN]` | Colored live view of what Gemini is doing, for a terminal (respects `NO_COLOR` and disables color when piped): shows tools, timing, and short `💬` progress notes Gemini writes before each group of actions. |
 | `tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` | Creates `board/tasks/T-NNNN.md` from `board/templates/task.md` with the next free number across the workspace (never overwrites). |
-| `tools/board.mjs [--check \| --prune-logs]` | Table with the status of every task; `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, duplicate numbers; custom fields in `board/templates/*.md` count as known); `--prune-logs [--older-than <days>] [--yes]` previews (or with `--yes`, deletes) old per-run JSON logs of closed tasks in `board/logs/` (default 30 days), always keeping the newest log per task and all `.state.json`/`.live.txt` files. |
+| `tools/board.mjs [--check \| --prune-logs]` | Table with the status of every task (plus the count of open `- [ ]` entries in `SUGGESTIONS.md` when present); `--check` validates task, result and review headers (unknown fields with suggestions, invalid values, missing `## Deliverables`, missing `## Suggestions` on `done` results, duplicate numbers; custom fields in `board/templates/*.md` count as known); `--prune-logs [--older-than <days>] [--yes]` previews (or with `--yes`, deletes) old per-run JSON logs of closed tasks in `board/logs/` (default 30 days), always keeping the newest log per task and all `.state.json`/`.live.txt` files. |
 | `tools/worktree.mjs list [--stale] [--json]` / `T-NNNN <diff\|merge\|discard> [--yes]` | List active and stale worktrees and `bridge/*` branches (`list`, read-only; `--stale` filters cleanable ones with suggested `merge`/`discard --yes` commands; `--json` outputs a JSON list; also warns on unignored in-project `worktrees_dir`), or inspect (`diff`, including untracked files), squash-merge (`merge`, staged for Claude to commit), or discard (`discard --yes`) an isolated task's worktree. |
 | `tools/mcp-client.mjs` | Minimal MCP client to call the servers by hand. |
 | `tools/selftest.mjs` | Self-test: syntax, MCP servers start, input validation. Never calls agy or claude. |
@@ -174,11 +179,12 @@ optional):
 | `AGY_MODEL` | agy's default | Model passed with `--model`. To let tasks choose their reasoning effort, use one whose name ends in its level (e.g. `gemini-4-neon-high`) |
 | `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
 | `AGY_NARRATE` | `1` (on) | `1` asks Gemini to narrate in 1–2 sentences before each group of actions (shown as `💬` in the live view); `0` omits that prompt instruction to save output tokens |
-| `AGY_QUOTA_CHECK` | `1` (on) | `1` runs `agy usage` before delegating to show remaining quota, warn when low, and block at 0%; `0` skips the check (saves ~1–2 s per delegation) |
+| `AGY_QUOTA_CHECK` | `1` (on) | `1` runs `agy usage` before delegating (to show remaining quota, warn when low, and block at 0%) and once more when a run finishes (recording `quota_after` for the closing `Usage:` line); `0` skips both checks (saves ~1–2 s per call) |
 | `AGY_QUOTA_WARN` | `15` | Low-quota warning threshold (0–100%). Delegating below this percentage adds a `Note:` warning (and suggests lowering effort on `xhigh`) |
 | `AGY_SANDBOX` | off | `1` passes `--sandbox` (not available on Windows 10) |
 | `BRIDGE_LIVE_VIEW` | `1` (on) | `1` starts a local `127.0.0.1` HTTP/SSE live view server on first delegation and adds `Live view: http://127.0.0.1:<port>/T-NNNN` to `gemini_delegate_task` (and while running in `gemini_status` / `gemini_wait`); `0` disables it |
 | `BRIDGE_LIVE_PORT` | auto (OS-chosen free port) | Fixed port on `127.0.0.1` for the live view server; leave empty when running multiple Claude Desktop instances so each process gets its own free port |
+| `BRIDGE_CLOSING_PROTOCOL` | `1` (on) | `1` includes the closing protocol (`Usage` + lettered `Suggestions` + `SUGGESTIONS.md` carry-over) in the `gemini` MCP server's startup `instructions` (combined with the update notice when a newer release is cached); `0` omits the closing protocol |
 | `BRIDGE_UPDATE_CHECK` | `1` (on) | `1` checks for newer bridge releases in the background once every 24 h (cached in `~/.claude-gemini-bridge/update-check.json`), surfaces cached updates in the `gemini` MCP server's startup `instructions`, and adds an `Update available:` line to `gemini_delegate_task` and `gemini_status`; `0` disables update checks completely (no network, no startup notice) |
 | `BRIDGE_PROJECTS_ROOT` | the bridge's parent folder | Where `project:` folders live |
 | `BRIDGE_WORK_DIR` | `work/` in this repo | Workspace: `PROTOCOL.md`, `board/`, `projects/` (see below) |

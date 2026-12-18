@@ -227,6 +227,9 @@ export function checkFile(
     } else if (!round) {
       push("warning", "missing-round", "round", "missing round");
     }
+    if (status.toLowerCase() === "done" && !/^##\s+Suggestions\b/im.test(content)) {
+      push("warning", "missing-suggestions", "## Suggestions", 'missing "## Suggestions" section');
+    }
   } else if (kind === "review") {
     const verdict = fields.get("verdict") ?? "";
     if (!verdict || !REVIEW_VERDICTS.includes(verdict.toLowerCase())) {

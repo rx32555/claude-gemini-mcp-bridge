@@ -83,7 +83,15 @@ const AGY_QUOTA_TIMEOUT_MS = 20_000;
 // "1" (default): serve the local browser live view on 127.0.0.1 lazily on first delegation; "0" disables it.
 const BRIDGE_LIVE_VIEW = process.env.BRIDGE_LIVE_VIEW !== "0";
 const BRIDGE_LIVE_PORT_RAW = process.env.BRIDGE_LIVE_PORT;
+// "1" (default): include the closing protocol (Usage + Suggestions) in the gemini MCP server's startup instructions; "0" turns it off.
+const BRIDGE_CLOSING_PROTOCOL = process.env.BRIDGE_CLOSING_PROTOCOL !== "0";
 const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
+
+const CLOSING_PROTOCOL_INSTRUCTIONS = [
+  "Closing protocol — when you finish any task for the user, end your reply with, in this order:",
+  '1. Usage: one line with Claude\'s usage (if your client provides a usage tool, read it and report 5 h & weekly limits with reset times, plus context if given; otherwise "not available in this client" — never invent numbers) and, if the task used Gemini (delegated or gemini_ask), Gemini\'s (task tokens across all rounds + remaining quota).',
+  "2. Suggestions: a separate titled block at the very end, lettered A, B, C… (improvements, side fixes, untested items, decisions) combining yours and any Gemini ## Suggestions you judged worthwhile after reviewing (never copy unfiltered); if none, one line. On the next task's close, log any unanswered suggestions in the workspace's SUGGESTIONS.md as `- [ ] YYYY-MM-DD | T-NNNN | A: <text>`, and remove them when done or discarded.",
+].join("\n");
 
 function firstExisting(candidates, fallback) {
   return candidates.find((c) => c && fs.existsSync(c)) ?? fallback;
@@ -707,6 +715,10 @@ const NARRATE_RULE =
   "about to do and why (like a colleague narrating progress). Keep it brief (no long paragraphs) and do not repeat those " +
   "progress notes in the final result.";
 
+const SUGGESTIONS_RULE =
+  'Include a "## Suggestions" section in your result (improvements, fixes noticed outside your task, or things left ' +
+  'untested worth checking — list them only, do not implement them; write "None" if there are none).';
+
 function executorPrompt(task_id, note, proj, round = 1, environment = [], worktree = null) {
   if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment, worktree);
   return [
@@ -718,6 +730,7 @@ function executorPrompt(task_id, note, proj, round = 1, environment = [], worktr
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
     ...(AGY_NARRATE ? [NARRATE_RULE] : []),
     `When done, create or replace board/results/${task_id}.md following board/templates/result.md, in the language of the task.`,
+    SUGGESTIONS_RULE,
     roundText(round, "board/rounds/"),
     "If you cannot complete the task, still create the result with status: blocked and explain why.",
     note ? `\nClaude's note for this round: ${note}` : "",
@@ -750,6 +763,7 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [],
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
     ...(AGY_NARRATE ? [NARRATE_RULE] : []),
     `When done, create or replace ${result} following the template, in the language of the task.`,
+    SUGGESTIONS_RULE,
     roundText(round, ROUNDS),
     "If you cannot complete the task, still create the result with status: blocked and explain why.",
     note ? `\nClaude's note for this round: ${note}` : "",
@@ -1545,10 +1559,10 @@ function registerGemini(server) {
       const busy = projectBusy(proj.name, task_id);
       if (busy) return fail(busy);
       // Shared lock: another Claude instance may have launched this task already.
-      if (fs.existsSync(stateFile(task_id))) {
-        const prev = JSON.parse(fs.readFileSync(stateFile(task_id), "utf8"));
-        const minutes = (Date.now() - Date.parse(prev.started)) / 60000;
-        if (prev.status === "running" && minutes < (prev.minutes ?? AGY_MINUTES) + 2)
+      const prevState = readState(task_id, LOGS);
+      if (prevState) {
+        const minutes = (Date.now() - Date.parse(prevState.started)) / 60000;
+        if (prevState.status === "running" && minutes < (prevState.minutes ?? AGY_MINUTES) + 2)
           return fail(`Another instance launched ${task_id} ${minutes.toFixed(1)} min ago and it is still running. Wait or check gemini_status.`);
       }
       const environment = projectEnvironment(proj);
@@ -1605,6 +1619,25 @@ function registerGemini(server) {
       const started = new Date().toISOString();
       const projectName = proj.name ?? null;
       const round = startingRound(task_id);
+      const priorRoundsUsage = [];
+      if (round > 1 && prevState) {
+        if (Array.isArray(prevState.rounds_usage)) {
+          for (const entry of prevState.rounds_usage) {
+            if (entry?.usage && Number(entry.round) < round) priorRoundsUsage.push(entry);
+          }
+        }
+        if (
+          prevState.usage &&
+          Number(prevState.round ?? 1) < round &&
+          !priorRoundsUsage.some((e) => Number(e.round) === Number(prevState.round ?? 1))
+        ) {
+          priorRoundsUsage.push({
+            round: Number(prevState.round ?? 1),
+            ...(prevState.model ? { model: prevState.model } : {}),
+            usage: prevState.usage,
+          });
+        }
+      }
       const runningState = {
         started,
         status: "running",
@@ -1614,6 +1647,7 @@ function registerGemini(server) {
         model,
         ...(liveUrl ? { live_url: liveUrl } : {}),
         ...(quota?.quotaBefore ? { quota_before: quota.quotaBefore } : {}),
+        ...(priorRoundsUsage.length ? { rounds_usage: priorRoundsUsage } : {}),
         ...(worktreeState ? { worktree: worktreeState } : {}),
       };
       jobs.set(task_id, runningState);
@@ -1644,13 +1678,28 @@ function registerGemini(server) {
         cwd: workDir,
         live,
         envExtra: environment.extra,
-      }).then((r) => {
+      }).then(async (r) => {
+        const ended = new Date().toISOString();
         const j = agyResult(r.stdout);
         const status = r.timedOut ? "timed_out" : r.code === 0 && j?.status === "SUCCESS" ? "finished" : "failed";
         const errorText =
           status !== "finished"
             ? (typeof j?.error === "string" && j.error.trim() ? truncate(j.error.trim(), 2000) : tail(r.stderr, 2000)) || null
             : null;
+        const integrity = compareFingerprints(fpBefore, fingerprint(proj.dir, workDir));
+        const files = filesChanged(task_id, workDir, gitBefore, r.stdout);
+        const steps = agySteps(r.stdout);
+        let quotaAfter = null;
+        if (AGY_QUOTA_CHECK) {
+          try {
+            const qa = await checkQuota(model);
+            if (qa?.ok && qa.quotaBefore) quotaAfter = qa.quotaBefore;
+          } catch {}
+        }
+        const roundsUsage = [...priorRoundsUsage];
+        if (j?.usage) {
+          roundsUsage.push({ round, ...(model ? { model } : {}), usage: j.usage });
+        }
         const data = {
           started,
           project: projectName,
@@ -1658,9 +1707,11 @@ function registerGemini(server) {
           minutes: limit,
           model,
           ...(quota?.quotaBefore ? { quota_before: quota.quotaBefore } : {}),
+          ...(quotaAfter ? { quota_after: quotaAfter } : {}),
+          ...(roundsUsage.length ? { rounds_usage: roundsUsage } : {}),
           ...(worktreeState ? { worktree: worktreeState } : {}),
           environment: environment.summary,
-          ended: new Date().toISOString(),
+          ended,
           status,
           exit_code: r.code,
           agy_status: j?.status ?? null,
@@ -1668,9 +1719,9 @@ function registerGemini(server) {
           log: r.log ? path.relative(WORK, r.log) : null,
           response: truncate(firstNonEmpty(j?.response, j?.error, r.stderr), 3000),
           ...(errorText ? { error: errorText } : {}),
-          integrity: compareFingerprints(fpBefore, fingerprint(proj.dir, workDir)),
-          files: filesChanged(task_id, workDir, gitBefore, r.stdout),
-          steps: agySteps(r.stdout),
+          integrity,
+          files,
+          steps,
         };
         const a = data.files;
         const dntCount = a.measured ? a.do_not_touch.length + a.do_not_touch_by_command.length : 0;
@@ -1939,8 +1990,10 @@ if (MODE !== "gemini" && MODE !== "claude") {
 fs.mkdirSync(LOGS, { recursive: true });
 const cachedUpdate = MODE === "gemini" ? readCachedUpdate({ root: ROOT }) : null;
 if (cachedUpdate?.newer) availableUpdate = cachedUpdate;
-const serverInstructions =
-  MODE === "gemini" && cachedUpdate?.newer ? formatUpdateInstructions(cachedUpdate, ROOT) : undefined;
+const instructionParts = [];
+if (MODE === "gemini" && BRIDGE_CLOSING_PROTOCOL) instructionParts.push(CLOSING_PROTOCOL_INSTRUCTIONS);
+if (MODE === "gemini" && cachedUpdate?.newer) instructionParts.push(formatUpdateInstructions(cachedUpdate, ROOT));
+const serverInstructions = instructionParts.length ? instructionParts.join("\n\n") : undefined;
 const server = new McpServer(
   { name: `bridge-${MODE}`, version: BRIDGE_VERSION },
   serverInstructions ? { instructions: serverInstructions } : undefined

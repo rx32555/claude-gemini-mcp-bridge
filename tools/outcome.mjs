@@ -106,6 +106,131 @@ export function quotaBeforeLine(d) {
   return `   quota at start: ${parts.join(", ")}`;
 }
 
+function formatShortLocalTime(iso, now = new Date()) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+    return `${hh}:${mm}`;
+  }
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  return `${dd}-${mo} ${hh}:${mm}`;
+}
+
+function formatQuotaCompact(q, now = new Date()) {
+  if (!q) return "";
+  const parts = [];
+  if (q.five_hour !== undefined && q.five_hour !== null) {
+    const r = formatShortLocalTime(q.resets?.five_hour, now);
+    parts.push(`5 h ${q.five_hour}%${r ? ` (resets ${r})` : ""}`);
+  }
+  if (q.weekly !== undefined && q.weekly !== null) {
+    const r = formatShortLocalTime(q.resets?.weekly, now);
+    parts.push(`week ${q.weekly}%${r ? ` (resets ${r})` : ""}`);
+  }
+  return parts.join(", ");
+}
+
+export function sumUsage(entries) {
+  const tot = { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
+  let hasAny = false;
+  for (const u of entries ?? []) {
+    if (!u || typeof u !== "object") continue;
+    hasAny = true;
+    const inp = Number(u.input_tokens ?? 0) || 0;
+    const out = Number(u.output_tokens ?? 0) || 0;
+    const thk = Number(u.thinking_tokens ?? 0) || 0;
+    const cache = Number(u.cache_read_tokens ?? 0) || 0;
+    const rawTotal = Number(u.total_tokens);
+    const roundTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : inp + out;
+    tot.input_tokens += inp;
+    tot.output_tokens += out;
+    tot.thinking_tokens += thk;
+    tot.cache_read_tokens += cache;
+    tot.total_tokens += roundTotal;
+  }
+  return hasAny ? tot : null;
+}
+
+function formatTokensBrief(u) {
+  const n = (x) => Number(x ?? 0).toLocaleString("en-US");
+  const inp = Number(u.input_tokens ?? 0) || 0;
+  const out = Number(u.output_tokens ?? 0) || 0;
+  const thk = Number(u.thinking_tokens ?? 0) || 0;
+  const rawTotal = Number(u.total_tokens);
+  const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : inp + out;
+  return `${n(total)} tokens (in ${n(inp)}, out ${n(out)}, thinking ${n(thk)})`;
+}
+
+// Closing summary line for finished runs: this round's tokens, task total across saved rounds, and quota after (or before).
+export function closingUsageLine(d, now = new Date()) {
+  if (!d || d.status === "running") return "";
+  const parts = [];
+  const cur = d.usage && typeof d.usage === "object" ? d.usage : null;
+  const savedEntries = Array.isArray(d.rounds_usage) ? d.rounds_usage.map((r) => r?.usage).filter(Boolean) : [];
+  if (cur) {
+    const label = d.round ? `round ${d.round}` : "this round";
+    parts.push(`${label}: ${formatTokensBrief(cur)}`);
+  }
+  if (savedEntries.length > 1) {
+    const summed = sumUsage(savedEntries);
+    if (summed) parts.push(`task total (${savedEntries.length} rounds): ${formatTokensBrief(summed)}`);
+  } else if (savedEntries.length === 1 && !cur) {
+    const summed = sumUsage(savedEntries);
+    if (summed) parts.push(`task total (1 round): ${formatTokensBrief(summed)}`);
+  }
+  const qa = formatQuotaCompact(d.quota_after, now);
+  const qb = formatQuotaCompact(d.quota_before, now);
+  if (qa) parts.push(`quota after: ${qa}`);
+  else if (qb) parts.push(`quota before: ${qb}`);
+  if (!parts.length) return "";
+  return `   Usage: ${parts.join(" · ")}`;
+}
+
+export const MAX_SUGGESTION_PREVIEW_LINES = 15;
+
+// Extracts the body of `## Suggestions` from a result file (capped at maxLines with "… see result" when truncated).
+export function extractResultSuggestions(resultFile, maxLines = MAX_SUGGESTION_PREVIEW_LINES) {
+  if (!resultFile || !fs.existsSync(resultFile)) return null;
+  let content;
+  try {
+    content = fs.readFileSync(resultFile, "utf8").replace(/^\uFEFF/, "");
+  } catch {
+    return null;
+  }
+  const lines = content.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^##\s+Suggestions\b/i.test(l));
+  if (start < 0) return null;
+  const body = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{1,2}\s/.test(line)) break;
+    body.push(line);
+  }
+  while (body.length && !body[0].trim()) body.shift();
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  if (!body.length) return null;
+  const truncated = body.length > maxLines;
+  return {
+    lines: truncated ? body.slice(0, maxLines) : body,
+    truncated,
+  };
+}
+
+export function suggestionsBlock(task_id, { boardDir = BOARD, maxLines = MAX_SUGGESTION_PREVIEW_LINES } = {}) {
+  const resultFile = path.join(boardDir, "results", `${task_id}.md`);
+  const parsed = extractResultSuggestions(resultFile, maxLines);
+  if (!parsed) return "";
+  if (parsed.lines.length === 1 && !parsed.truncated) {
+    return `   Suggestions: ${parsed.lines[0].trim()}`;
+  }
+  const out = ["   Suggestions:", ...parsed.lines.map((l) => `     ${l}`)];
+  if (parsed.truncated) out.push("     … see result");
+  return out.join("\n");
+}
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MAX_LOG_STDERR_BYTES = 256 * 1024;
 
@@ -279,6 +404,8 @@ export function formatOutcome(task_id, d, { workDir = WORK, boardDir = BOARD, lo
   if (usage) lines.push(usage);
   const qStart = quotaBeforeLine(d);
   if (qStart) lines.push(qStart);
+  const closingUsage = closingUsageLine(d);
+  if (closingUsage) lines.push(closingUsage);
 
   const resultFile = path.join(boardDir, "results", `${task_id}.md`);
   let resultOk = false;
@@ -307,6 +434,8 @@ export function formatOutcome(task_id, d, { workDir = WORK, boardDir = BOARD, lo
   lines.push(...fileLines(a, { noDataLine: true }));
   const dntOk = !a || !a.measured ? true : !a.do_not_touch.length && !a.do_not_touch_by_command?.length;
 
+  const sug = suggestionsBlock(task_id, { boardDir });
+  if (sug) lines.push(sug);
   if (d.log) lines.push(`   log: ${d.log}`);
   if (d.response) lines.push(`   agy reply (start): ${d.response.slice(0, 1200).replace(/\n/g, "\n     ")}${d.response.length > 1200 ? " …" : ""}`);
 
@@ -396,9 +525,11 @@ export function formatStatus(task_id, d, { inMemory = false, defaultMinutes = 20
     d.integrity && d.integrity !== "ok" ? `   ⚠ ${d.integrity}` : "",
     usageLine(d),
     quotaBeforeLine(d),
+    !running ? closingUsageLine(d) : "",
     running && !stale ? liveViewLine(d) : "",
     ...fileLines(d.files),
     progress,
+    !running ? suggestionsBlock(task_id, { boardDir }) : "",
     d.steps?.length ? `   tools used (${d.steps.length}): ${[...new Set(d.steps.map((x) => x.split(" ")[0]))].join(", ")}` : "",
     d.log ? `   log: ${d.log}` : "",
     d.response ? `   agy reply: ${d.response}` : "",

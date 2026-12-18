@@ -2182,8 +2182,8 @@ try {
     return "both dirty ZIP and missing-tag ZIP aborted cleanly with no .git left behind";
   });
 
-  // 30. MCP server startup instructions: includes update prompt when cached newer version exists, omits otherwise
-  await runCheck("[30/33] bridge.mjs gemini MCP instructions: included with cached newer version, omitted without", async () => {
+  // 30. MCP server startup instructions: closing protocol always present by default, combined with update prompt when cached, disableable via BRIDGE_CLOSING_PROTOCOL=0
+  await runCheck("[30/33] bridge.mjs gemini MCP instructions: closing protocol + cached update notice + env toggles", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
 
@@ -2220,7 +2220,15 @@ try {
       writeJson(cacheFilePath(ctx.fakeHome), { entries: { [key]: entry } });
     };
 
-    // Subcheck A: cached newer version -> instructions announce A.B.C → X.Y.Z, update command, and ask user
+    const assertClosingProtocol = (inst, label) => {
+      assert.ok(typeof inst === "string" && inst.length > 0, `${label}: expected non-empty instructions, got: ${inst}`);
+      assert.match(inst, /Closing protocol/i, `${label}: missing Closing protocol header:\n${inst}`);
+      assert.match(inst, /1\.\s*Usage:/i, `${label}: missing Usage step:\n${inst}`);
+      assert.match(inst, /2\.\s*Suggestions:/i, `${label}: missing Suggestions step:\n${inst}`);
+      assert.match(inst, /SUGGESTIONS\.md/, `${label}: missing SUGGESTIONS.md rule:\n${inst}`);
+    };
+
+    // Subcheck A: cached newer version -> instructions include BOTH closing protocol and update prompt
     const ctxNewer = makeTempUpdatePair("case30-inst-newer");
     writeCache(ctxNewer, {
       checkedAt: new Date().toISOString(),
@@ -2230,24 +2238,35 @@ try {
       source: "git",
     });
     const instNewer = await connectAndReadInstructions(ctxNewer);
-    const expectedInst = formatUpdateInstructions({ current: PKG_VERSION, latest: NEXT_VERSION, newer: true }, ctxNewer.repoDir);
-    assert.ok(typeof instNewer === "string" && instNewer.length > 0, `expected non-empty MCP instructions, got: ${instNewer}`);
-    assert.equal(instNewer, expectedInst);
+    const expectedUpdate = formatUpdateInstructions({ current: PKG_VERSION, latest: NEXT_VERSION, newer: true }, ctxNewer.repoDir);
+    assertClosingProtocol(instNewer, "newer cache");
+    assert.ok(instNewer.includes(expectedUpdate), `newer cache must include update instructions:\n${instNewer}`);
     assert.ok(instNewer.includes(`${PKG_VERSION} → ${NEXT_VERSION}`), `missing version transition in instructions:\n${instNewer}`);
     assert.ok(instNewer.includes("setup.mjs") && instNewer.includes("--update"), `missing update command in instructions:\n${instNewer}`);
     assert.match(instNewer, /ask the user/i, `should instruct Claude to ask the user:\n${instNewer}`);
     assert.match(instNewer, /quit and reopen Claude Desktop/i, `should mention quitting & reopening Claude Desktop:\n${instNewer}`);
 
-    // Subcheck B: BRIDGE_UPDATE_CHECK=0 suppresses instructions even with newer cache
-    const instDisabled = await connectAndReadInstructions(ctxNewer, { BRIDGE_UPDATE_CHECK: "0" });
-    assert.equal(instDisabled, undefined, `BRIDGE_UPDATE_CHECK=0 must omit update instructions, got: ${instDisabled}`);
+    // Subcheck B: BRIDGE_CLOSING_PROTOCOL=0 with cached newer version -> update prompt ONLY (no closing protocol)
+    const instUpdateOnly = await connectAndReadInstructions(ctxNewer, { BRIDGE_CLOSING_PROTOCOL: "0" });
+    assert.equal(instUpdateOnly, expectedUpdate, `BRIDGE_CLOSING_PROTOCOL=0 with newer cache must emit only update instructions`);
+    assert.doesNotMatch(instUpdateOnly ?? "", /Closing protocol/i);
 
-    // Subcheck C: no cache -> no update instructions
+    // Subcheck C: BRIDGE_UPDATE_CHECK=0 -> closing protocol ONLY (no update notice); both 0 -> undefined
+    const instNoUpdate = await connectAndReadInstructions(ctxNewer, { BRIDGE_UPDATE_CHECK: "0" });
+    assertClosingProtocol(instNoUpdate, "BRIDGE_UPDATE_CHECK=0");
+    assert.ok(!instNoUpdate.includes(`${PKG_VERSION} → ${NEXT_VERSION}`), `BRIDGE_UPDATE_CHECK=0 must omit update notice:\n${instNoUpdate}`);
+    const instBothOff = await connectAndReadInstructions(ctxNewer, { BRIDGE_UPDATE_CHECK: "0", BRIDGE_CLOSING_PROTOCOL: "0" });
+    assert.equal(instBothOff, undefined, `both disabled must omit instructions, got: ${instBothOff}`);
+
+    // Subcheck D: no cache -> closing protocol only; with BRIDGE_CLOSING_PROTOCOL=0 -> undefined
     const ctxEmpty = makeTempUpdatePair("case30-inst-nocache");
     const instEmpty = await connectAndReadInstructions(ctxEmpty);
-    assert.equal(instEmpty, undefined, `without cache, instructions must be omitted, got: ${instEmpty}`);
+    assertClosingProtocol(instEmpty, "no cache");
+    assert.doesNotMatch(instEmpty, /setup\.mjs.*--update/i, `no cache must not include update notice:\n${instEmpty}`);
+    const instEmptyOff = await connectAndReadInstructions(ctxEmpty, { BRIDGE_CLOSING_PROTOCOL: "0" });
+    assert.equal(instEmptyOff, undefined, `without cache and BRIDGE_CLOSING_PROTOCOL=0, instructions must be undefined, got: ${instEmptyOff}`);
 
-    // Subcheck D: cached up-to-date version (latest === current) -> no update instructions
+    // Subcheck E: cached up-to-date version (latest === current) -> closing protocol only; with BRIDGE_CLOSING_PROTOCOL=0 -> undefined
     const ctxSame = makeTempUpdatePair("case30-inst-same");
     writeCache(ctxSame, {
       checkedAt: new Date().toISOString(),
@@ -2257,8 +2276,11 @@ try {
       source: "git",
     });
     const instSame = await connectAndReadInstructions(ctxSame);
-    assert.equal(instSame, undefined, `with up-to-date cache, instructions must be omitted, got: ${instSame}`);
-    return `newer cache -> instructions (${PKG_VERSION} → ${NEXT_VERSION}); no-cache/same/disabled -> undefined`;
+    assertClosingProtocol(instSame, "up-to-date cache");
+    assert.doesNotMatch(instSame, /setup\.mjs.*--update/i, `up-to-date cache must not include update notice:\n${instSame}`);
+    const instSameOff = await connectAndReadInstructions(ctxSame, { BRIDGE_CLOSING_PROTOCOL: "0" });
+    assert.equal(instSameOff, undefined, `with up-to-date cache and BRIDGE_CLOSING_PROTOCOL=0, instructions must be undefined, got: ${instSameOff}`);
+    return `closing protocol + newer (${PKG_VERSION} → ${NEXT_VERSION}), update-only, protocol-only, and both-off verified`;
   });
 
   // 31. --update rewrites ~/.claude-gemini-bridge/update-check.json on success & up-to-date, leaves it untouched on failure/rollback

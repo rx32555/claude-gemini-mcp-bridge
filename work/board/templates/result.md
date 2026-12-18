@@ -23,5 +23,9 @@ Details of the work, point by point.
 ## Questions or blockers
 What the planner or the user must decide. If there is nothing, write "None".
 
+## Suggestions
+Improvements, fixes noticed outside your task, or things left untested worth checking (list them only; do not implement
+them). If there is nothing, write "None".
+
 ## Commands and output
 At the end, the commands you ran (checks included) and the essential part of their output.

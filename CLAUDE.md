@@ -41,6 +41,20 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
    Use `node tools/worktree.mjs list` to audit active or stale worktrees and `bridge/*` branches across projects.
    Use `node tools/board.mjs --prune-logs [--older-than <days>] [--yes]` to preview or delete old per-run JSON logs of closed tasks (keeps the newest log per task and all `.state.json`/`.live.txt` files).
    Use `isolation: worktree` when you edit the same project in parallel or for large/risky tasks.
+7. **Close the task (Usage + Suggestions)**: whenever you finish a task for the user (not only those that used Gemini),
+   end your reply with, in this order (also delivered automatically via the `gemini` MCP server's startup `instructions`;
+   set `BRIDGE_CLOSING_PROTOCOL=0` to disable):
+   - **Usage**: one line with Claude's usage (if your client provides a usage tool, read it and report 5 h & weekly limits
+     with reset times, plus context if given; otherwise write `"not available in this client"` — never invent numbers) and,
+     if the task used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and remaining quota from the `Usage:` line in `wait.mjs`, `gemini_wait`, or
+     `gemini_status`).
+   - **Suggestions**: a separate, clearly titled block at the very end of your reply, with each item lettered (`A`, `B`,
+     `C`…) so the user can respond by letter. Merge your own ideas (improvements, side fixes, untested items, decisions)
+     with any items from Gemini's `## Suggestions` (surfaced in the final report) that you judged worthwhile after
+     reviewing — never copy unfiltered; if there are none, say so in one line. When closing the next task, log any
+     earlier suggestions the user neither acted on, discarded, nor replied to in the workspace's `SUGGESTIONS.md` using
+     `- [ ] YYYY-MM-DD | T-NNNN | A: <text>`, and remove them once done or discarded (`node tools/board.mjs` counts open
+     `- [ ]` entries when `SUGGESTIONS.md` exists).
 
 ### Reasoning effort
 
@@ -79,7 +93,7 @@ worktree settings (`isolation`, `worktrees_dir`, `worktree_links`) go in `config
   subagent, and documented flags. Do not add new flags or modes (`--agent`, `acp`, `--input-format`…) without checking
   antigravity.google/terms and the FAQ first and without the user's OK. Never read, copy or reuse agy's stored tokens.
   One person per Antigravity plan.
-- `gemini_delegate_task` checks Gemini's quota automatically via `agy usage` (showing remaining quota, warning below `AGY_QUOTA_WARN`, and blocking at 0%), so you do not need to run `agy usage` by hand before delegating—only when planning several tasks ahead.
+- `gemini_delegate_task` checks Gemini's quota automatically via `agy usage` before delegating (showing remaining quota, warning below `AGY_QUOTA_WARN`, and blocking at 0%) and once more when the run finishes (storing `quota_after` for the closing `Usage:` line), so you do not need to run `agy usage` by hand before or after delegating—only when planning several tasks ahead.
 - **Bridge updates**: if a previous daily check found a newer release, the `gemini` MCP server includes it in its startup `instructions` as soon as you connect (read synchronously from the cache, no network) so you can ask the user right away (in the user's language): *"There is a new version of the Claude ⇄ Gemini bridge (A.B.C → X.Y.Z). Should I apply it? It keeps your configuration; afterward you need to quit and reopen Claude Desktop."* A bridge reply (`gemini_delegate_task` or `gemini_status`) also appends an `Update available:` line when a newer release is detected. If you have a terminal and the user agrees, run `node setup.mjs --update` (from the bridge folder): it never touches config files or workspaces, verifies the required Node.js version, running tasks, and open bridge processes before changing anything, offers automatic rollback if `npm ci` or the self-test fails, and can convert a clean ZIP install into an updatable git repo. Afterward, remind the user to quit Claude Desktop completely (also from the tray / menu bar) and reopen it so the new version loads.
 - Passwords and tokens never go on the board or in git: the task says where they are.
 - Report what you observed, and also what you did not test.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Built-in closing protocol in the `gemini` MCP server's startup `instructions` (enabled by default, disabled with `BRIDGE_CLOSING_PROTOCOL=0`, and combined with cached update notices when a newer release is available): instructs Claude to close every task with (1) a `Usage` line (Claude's usage via client tool when available or `"not available in this client"`, plus, when the task used Gemini, Gemini's tokens across rounds and remaining quota) and (2) a separate lettered `Suggestions` block merging its own ideas with vetted items from Gemini, carrying unanswered suggestions into `SUGGESTIONS.md` (`- [ ] YYYY-MM-DD | T-NNNN | A: <text>`).
+- Post-run Gemini quota check (`quota_after` in `T-NNNN.state.json`, reusing `AGY_QUOTA_CHECK` and the 20 s timeout, silently omitted on failure or when disabled) and cumulative per-round token tracking (`rounds_usage` across rounds 1, 2, 3…).
+- `Usage:` summary line (current round tokens, summed task total across rounds, and `quota_after` falling back to `quota_before`) and `## Suggestions` preview (up to 15 lines, with `… see result` when truncated) in `tools/wait.mjs`, `gemini_wait`, and `gemini_status` (with `task_id` on finished runs).
+- `## Suggestions` requirement in `tools/bridge.mjs` delegation prompts (workspace and project tasks) and in `work/board/templates/result.md`.
+- `tools/board.mjs --check` now warns (non-blocking) when a `status: done` result omits `## Suggestions`, and `tools/board.mjs` shows `Open suggestions (SUGGESTIONS.md): N` at the bottom of the board when `SUGGESTIONS.md` exists (counting unchecked `- [ ]` lines outside fenced code blocks).
+
 ## [1.4.2] - 2026-12-18
 
 ### Added
