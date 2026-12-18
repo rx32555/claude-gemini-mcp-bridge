@@ -2078,6 +2078,10 @@ try {
     const emptyGitConfig = path.join(tmpBase, "empty-gitconfig");
     fs.writeFileSync(unrelatedFile, "keep me\n", "utf8");
     fs.writeFileSync(emptyGitConfig, "", "utf8");
+    // Another session sharing the folder already staged a file of its own: it must stay out of the task's commit.
+    const otherSessionFile = path.join(wtOpsDir, "other-session.txt");
+    fs.writeFileSync(otherSessionFile, "staged by someone else\n", "utf8");
+    runGit(wtOpsDir, ["add", "other-session.txt"]);
 
     const mergeRes = runScript(WORKTREE_SCRIPT, ["T-0026", "merge"], {
       GIT_CONFIG_NOSYSTEM: "1",
@@ -2085,11 +2089,14 @@ try {
     });
     assert.equal(mergeRes.status, 0, `worktree.mjs merge failed (${mergeRes.status}):\n${mergeRes.stdout}\n${mergeRes.stderr}`);
     assert.match(mergeRes.stdout, /Staged changes:/, `missing staged summary:\n${mergeRes.stdout}`);
-    assert.match(mergeRes.stdout, /commit -m/, `missing suggested commit command:\n${mergeRes.stdout}`);
     assert.match(mergeRes.stdout, /Unlinked worktree_links safely.*ignored_deps/, `missing unlink report:\n${mergeRes.stdout}`);
+    assert.match(mergeRes.stdout, /Commit these changes now/, `missing commit-now warning:\n${mergeRes.stdout}`);
+    assert.match(mergeRes.stdout, /1 file\(s\) were already staged before the merge.*other-session\.txt/, `missing pre-staged warning:\n${mergeRes.stdout}`);
+    const cmdLine = mergeRes.stdout.split(/\r?\n/).find((l) => /commit -m/.test(l)) ?? "";
+    assert.match(cmdLine, /commit -m ".*" -- "README\.md" "src\/feature\.txt"$/, `suggested command must name only the task's files:\n${cmdLine}`);
 
     const staged = runGit(wtOpsDir, ["diff", "--cached", "--name-only"]).trim().split(/\r?\n/).sort();
-    assert.deepEqual(staged, ["README.md", "src/feature.txt"], `expected both files staged, got: ${JSON.stringify(staged)}`);
+    assert.deepEqual(staged, ["README.md", "other-session.txt", "src/feature.txt"], `expected task files + other session's file staged, got: ${JSON.stringify(staged)}`);
     assert.equal(fs.readFileSync(path.join(wtOpsDir, "README.md"), "utf8").replace(/\r\n/g, "\n"), "# wt-ops-app\nline 2 modified by Gemini\n");
     assert.equal(fs.readFileSync(path.join(wtOpsDir, "src", "feature.txt"), "utf8").replace(/\r\n/g, "\n"), "new feature from Gemini\n");
     assert.equal(runGit(wtOpsDir, ["rev-parse", "HEAD"]).trim(), headBefore, "merge must leave changes staged, not committed");
@@ -2098,10 +2105,15 @@ try {
     assert.equal(branchExists(wtOpsDir, "bridge/T-0026"), false, "bridge/T-0026 branch must be deleted after merge");
     assert.equal(fs.readFileSync(wtOpsWitness, "utf8"), WITNESS_TEXT, "original linked folder witness MUST remain intact after merge");
 
-    // Simulate Claude's final commit and clean unrelated test file for subsequent conflict/discard cases.
+    // Claude runs the suggested command: only the task's files are committed; the other session's file stays staged.
     fs.unlinkSync(unrelatedFile);
-    runGit(wtOpsDir, ["-c", "user.name=claude", "-c", "user.email=claude@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "T-0026: integrate"]);
-    return "README.md + src/feature.txt staged, worktree & branch removed, witness intact";
+    runGit(wtOpsDir, ["-c", "user.name=claude", "-c", "user.email=claude@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "T-0026: integrate", "--", "README.md", "src/feature.txt"]);
+    const committed = runGit(wtOpsDir, ["show", "--name-only", "--format=", "HEAD"]).trim().split(/\r?\n/).sort();
+    assert.deepEqual(committed, ["README.md", "src/feature.txt"], `commit must hold only the task's files, got: ${JSON.stringify(committed)}`);
+    assert.equal(runGit(wtOpsDir, ["diff", "--cached", "--name-only"]).trim(), "other-session.txt", "other session's file must stay staged");
+    runGit(wtOpsDir, ["rm", "--cached", "-q", "other-session.txt"]);
+    fs.unlinkSync(otherSessionFile);
+    return "README.md + src/feature.txt staged and committed alone (other session's staged file left out), worktree & branch removed, witness intact";
   });
 
   // 25. worktree.mjs merge conflict: reports conflict, leaves repo to resolve, removes nothing

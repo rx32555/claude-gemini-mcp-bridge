@@ -1163,6 +1163,9 @@ if (action === "merge") {
 
   // Step 3: squash-merge bridge/T-NNNN into the project working tree (staged, not committed).
   // git merge needs an identity too (it fails with "Committer identity unknown" on a machine or CI runner with none).
+  // What was already staged before the merge (e.g. by another session sharing this folder) must not end up in the
+  // task's commit: the suggested command names only the task's files.
+  const stagedBefore = new Set((git(proj.dir, ["diff", "--cached", "--name-only", "-z"]) ?? "").split("\0").filter(Boolean));
   const mergeRes = gitRun(proj.dir, [...fallbackIdentity(proj.dir), "merge", "--squash", branch]);
   if (mergeRes.status !== 0) {
     const conflicts = (git(proj.dir, ["diff", "--name-only", "--diff-filter=U"]) ?? "")
@@ -1215,7 +1218,11 @@ if (action === "merge") {
   }
 
   const stagedStat = (git(proj.dir, ["diff", "--cached", "--stat"]) ?? "").trimEnd();
+  const stagedAfter = (git(proj.dir, ["diff", "--cached", "--name-only", "-z"]) ?? "").split("\0").filter(Boolean);
+  const taskFiles = stagedAfter.filter((f) => !stagedBefore.has(f));
+  const otherStaged = stagedAfter.filter((f) => stagedBefore.has(f));
   const commitMsg = suggestedCommitMessage(taskId);
+  const quoteArg = (s) => `"${s.replace(/"/g, '\\"')}"`;
   console.log(`Merged ${taskId} (squash) into ${proj.name} (${proj.dir}).`);
   if (unlinked.length) {
     console.log(`Unlinked worktree_links safely (originals untouched): ${unlinked.join(", ")}.`);
@@ -1224,8 +1231,22 @@ if (action === "merge") {
   if (rm.leftover) console.log(leftoverNote(rm));
   console.log("\nStaged changes:");
   console.log(stagedStat || "(none)");
-  console.log("\nSuggested commit command:");
-  console.log(`  git -C "${proj.dir}" commit -m "${commitMsg}"`);
+  console.log(
+    "\n⚠ Commit these changes now. They are staged in the project's index: if anyone else commits in this folder first " +
+      "(another session or tool sharing it), a plain `git commit` there would take them along."
+  );
+  if (otherStaged.length) {
+    console.log(
+      `⚠ ${otherStaged.length} file(s) were already staged before the merge and are NOT part of ${taskId}: ` +
+        `${otherStaged.slice(0, 10).join(", ")}${otherStaged.length > 10 ? ", …" : ""}. The command below leaves them out.`
+    );
+  }
+  console.log("\nSuggested commit command (only this task's files, whatever else is staged):");
+  if (taskFiles.length) {
+    console.log(`  git -C "${proj.dir}" commit -m "${commitMsg}" -- ${taskFiles.map(quoteArg).join(" ")}`);
+  } else {
+    console.log(`  git -C "${proj.dir}" commit -m "${commitMsg}"`);
+  }
   process.exit(0);
 }
 

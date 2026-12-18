@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `tools/worktree.mjs merge` ends with a warning to commit right away (the changes sit staged in the project's index, where anyone else committing in a shared folder would take them along) and suggests `git commit -m "…" -- <task files>`, limited to the files the merge staged; files that were already staged before the merge are listed and left out.
 - The closing protocol in the `gemini` MCP server's startup `instructions` also asks Claude to write `board/reviews/T-NNNN.md` for every approved task, including tasks integrated from another project's session or finished by Claude instead of Gemini, so the board does not keep showing them as `to review` or `pending`.
 - The sample task `T-0001` created by the setup (`work/board/templates/example-task.md`) now has `effort: low`, so the first delegation already exercises the per-task reasoning level.
 - `README.md`: new **Highlights** and **What's new** sections, and the reasoning-effort section rewritten around Claude choosing the level (with examples and measured cost per level).
