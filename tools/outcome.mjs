@@ -100,8 +100,8 @@ export function quotaBeforeLine(d) {
   const q = d?.quota_before;
   if (!q) return "";
   const parts = [];
-  if (q.five_hour !== undefined && q.five_hour !== null) parts.push(`5 h ${q.five_hour}%`);
-  if (q.weekly !== undefined && q.weekly !== null) parts.push(`week ${q.weekly}%`);
+  if (q.five_hour !== undefined && q.five_hour !== null) parts.push(`5 h ${q.five_hour}% left`);
+  if (q.weekly !== undefined && q.weekly !== null) parts.push(`week ${q.weekly}% left`);
   if (!parts.length) return "";
   return `   quota at start: ${parts.join(", ")}`;
 }
@@ -125,11 +125,11 @@ function formatQuotaCompact(q, now = new Date()) {
   const parts = [];
   if (q.five_hour !== undefined && q.five_hour !== null) {
     const r = formatShortLocalTime(q.resets?.five_hour, now);
-    parts.push(`5 h ${q.five_hour}%${r ? ` (resets ${r})` : ""}`);
+    parts.push(`5 h ${q.five_hour}% left${r ? ` (resets ${r})` : ""}`);
   }
   if (q.weekly !== undefined && q.weekly !== null) {
     const r = formatShortLocalTime(q.resets?.weekly, now);
-    parts.push(`week ${q.weekly}%${r ? ` (resets ${r})` : ""}`);
+    parts.push(`week ${q.weekly}% left${r ? ` (resets ${r})` : ""}`);
   }
   return parts.join(", ");
 }

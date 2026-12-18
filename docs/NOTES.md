@@ -294,7 +294,8 @@ Things learned while building and using the bridge. Versions matter: these were 
   followed by a preview of the result's `## Suggestions` section (capped at 15 lines with `… see result` when longer) so
   Claude can review Gemini's suggestions without opening the result file first.
 - **`board.mjs` integration**: `tools/board.mjs --check` (`tools/check-board.mjs`) emits a non-blocking warning when a
-  `status: done` result lacks `## Suggestions`, and `tools/board.mjs` prints `Open suggestions (SUGGESTIONS.md): N` at
+  `status: done` result lacks `## Suggestions` (skipped once the task already has a review with `verdict: approved`, so
+  older closed tasks do not produce noise), and `tools/board.mjs` prints `Open suggestions (SUGGESTIONS.md): N` at
   the bottom whenever `<workDir>/SUGGESTIONS.md` exists, counting unchecked `- [ ]` / `* [ ]` lines outside fenced code
   blocks.
 - **Safe `--update`, rollback, and ZIP conversion (`setup.mjs`)**:
@@ -319,6 +320,24 @@ Things learned while building and using the bridge. Versions matter: these were 
     `git reset --mixed refs/tags/v<version>`, verify `git status --porcelain=v1 --untracked-files=no` is clean, then set
     upstream `origin/main`). If the tag is missing, fetch fails, or tracked files differ, only the newly created `.git`
     folder is removed and manual ZIP instructions are printed.
+
+## Headless screenshots (`tools/screenshot.mjs`)
+
+- **Browser discovery**: `node tools/screenshot.mjs <url|file.html> [--out <png>] [--width 1280] [--height 800] [--wait <ms>]`
+  checks `BRIDGE_BROWSER` first (an explicit path to a Chrome, Edge, or Chromium executable; fails with a clear message if
+  set to a nonexistent path). Otherwise it searches standard locations for Chrome, Edge, and Chromium:
+  - **Windows**: `Program Files`, `Program Files (x86)`, and `%LOCALAPPDATA%`.
+  - **macOS**: `/Applications/...app/Contents/MacOS/...` (and `~/Applications/...`).
+  - **Linux**: `PATH` lookup for `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, and `microsoft-edge`.
+- **Isolated temporary profile and flags**: each capture launches the browser with `--headless=new`, `--disable-gpu`,
+  `--hide-scrollbars`, `--no-first-run`, `--no-default-browser-check`, `--force-device-scale-factor=1`, a fresh
+  `--user-data-dir` under `os.tmpdir()` that is deleted when the browser exits (never touching the user's browser profile),
+  `--window-size=W,H`, `--screenshot=<png>`, and `--virtual-time-budget=<ms>` when `--wait` is passed for JS-rendered
+  pages. A timeout (default 60 s) terminates the process tree if the page hangs, and the script verifies that the output
+  file exists and begins with a valid PNG signature and `IHDR` dimensions before printing `<path> (<width>x<height>)`.
+- **Privacy and scope**: `tools/screenshot.mjs` does **not** see or capture the user's screen, desktop, or open browser
+  windows, and does not control or interact with the user's browser. It only renders the requested `http(s)://` URL or
+  local HTML file inside a fresh headless process and writes a PNG.
 
 ## Tests without quota
 

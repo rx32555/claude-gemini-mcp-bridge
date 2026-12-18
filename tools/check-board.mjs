@@ -156,6 +156,17 @@ export function templateKnownFields(kind, boardDir = BOARD) {
   }
 }
 
+function isTaskApproved(taskId, boardDir) {
+  const reviewFile = path.join(boardDir, "reviews", `${taskId}.md`);
+  if (!fs.existsSync(reviewFile)) return false;
+  try {
+    const { hasHeader, fields } = parseHeaderEntries(reviewFile);
+    return hasHeader && (fields.get("verdict") ?? "").toLowerCase() === "approved";
+  } catch {
+    return false;
+  }
+}
+
 export function checkFile(
   file,
   kind,
@@ -227,7 +238,7 @@ export function checkFile(
     } else if (!round) {
       push("warning", "missing-round", "round", "missing round");
     }
-    if (status.toLowerCase() === "done" && !/^##\s+Suggestions\b/im.test(content)) {
+    if (status.toLowerCase() === "done" && !/^##\s+Suggestions\b/im.test(content) && !isTaskApproved(expectedId, boardDir)) {
       push("warning", "missing-suggestions", "## Suggestions", 'missing "## Suggestions" section');
     }
   } else if (kind === "review") {

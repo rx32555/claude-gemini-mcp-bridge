@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `tools/screenshot.mjs`: zero-dependency headless screenshot helper (`node tools/screenshot.mjs <url|file.html> [--out <png>] [--width 1280] [--height 800] [--wait <ms>]`) using installed Chrome, Edge, or Chromium (or `BRIDGE_BROWSER`) with an isolated temporary `--user-data-dir` profile, PNG signature/dimension validation, and exported pure helpers for testing.
+- Brief delegation prompt note in `tools/bridge.mjs` pointing Gemini to the absolute path of `tools/screenshot.mjs` for visual web page checks (both `work/` and sibling `project:` tasks; only when Gemini may run commands, `AGY_SKIP_PERMISSIONS=1`), plus documentation in `CLAUDE.md`, `AGENTS.md`, `README.md`, and `docs/NOTES.md`.
+
+### Changed
+- `tools/board.mjs --check` (`tools/check-board.mjs`) no longer emits the `missing-suggestions` warning for `status: done` results whose task already has a review with `verdict: approved`, while continuing to warn on unapproved `done` results.
+- Gemini's quota now reads `5 h 91% left, week 38% left` everywhere (delegation reply, `quota at start`, the closing `Usage:` line), and the closing protocol asks Claude to label every percentage "used" or "left": Claude's usage tool reports what is used and `agy usage` what is left, and a closing line mixing both without labels was misread.
+
 ## [1.6.0] - 2026-12-18
 
 ### Changed

@@ -12,7 +12,8 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
 1. Create the next task with `node tools/new-task.mjs "<title>" [--project X] [--effort …] [--isolation …]` (picks the
    next free number across the whole workspace from `work/board/templates/task.md`), fill in concrete deliverables,
    checkable acceptance criteria, the checks Gemini must run, and limits, and run `node tools/board.mjs --check` to catch
-   header typos or missing sections before delegating.
+   header typos or missing sections before delegating. For UI or web page changes, you can ask Gemini in `## Checks to run`
+   to take a screenshot with `tools/screenshot.mjs` and inspect the PNG visually.
 2. Call `gemini_delegate_task` (MCP server `gemini`). It returns at once.
 3. **Show the live view and do not poll `gemini_status` in a loop** (polling spends tokens):
    - **By default, open the live view for the user**: right after delegating, open the `Live view:` URL from
@@ -46,9 +47,10 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
    end your reply with, in this order and in the user's language (also delivered automatically via the `gemini` MCP server's startup `instructions`;
    set `BRIDGE_CLOSING_PROTOCOL=0` to disable):
    - **Usage**: one line with Claude's usage (if your client provides a usage tool, read it and report 5 h & weekly limits
-     with reset times, plus context if given; otherwise write `"not available in this client"` — never invent numbers) and,
-     if the task used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and remaining quota from the `Usage:` line in `wait.mjs`, `gemini_wait`, or
-     `gemini_status`).
+     as % used, with reset times, plus context if given; otherwise write `"not available in this client"` — never invent
+     numbers) and, if the task used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and quota
+     as % left, from the `Usage:` line in `wait.mjs`, `gemini_wait`, or `gemini_status`). Label every percentage "used"
+     or "left": Claude's tool reports what is used, `agy usage` what is left.
    - **Suggestions**: a separate, clearly titled block at the very end of your reply, with each item lettered (`A`, `B`,
      `C`…) so the user can respond by letter. Merge your own ideas (improvements, side fixes, untested items, decisions)
      with any items from Gemini's `## Suggestions` (surfaced in the final report) that you judged worthwhile after

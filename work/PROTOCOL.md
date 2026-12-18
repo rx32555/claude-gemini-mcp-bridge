@@ -60,9 +60,10 @@ A task's status is derived from the files, not stored separately (`node tools/bo
   implementing them, or write `"None"`, in the language of the task. (`board.mjs --check` warns if a `done` result omits `## Suggestions`.)
 - **Planner / Reviewer (Claude)**: when finishing any task for the user (not only those that used Gemini), end your
   reply with, in this order and in the user's language:
-  1. **Usage**: one line with Claude's usage (from the client's usage tool if available: 5 h & weekly limits with reset
-     times, plus context if given; otherwise `"not available in this client"` — never invent numbers) and, if the task
-     used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and remaining quota from the bridge report).
+  1. **Usage**: one line with Claude's usage (from the client's usage tool if available: 5 h & weekly limits as % used,
+     with reset times, plus context if given; otherwise `"not available in this client"` — never invent numbers) and, if
+     the task used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and quota as % left from
+     the bridge report). Label every percentage "used" or "left" so the two are not confused.
   2. **Suggestions**: a separate titled block at the very end, lettered `A`, `B`, `C`…, combining your own ideas with
      items from Gemini's `## Suggestions` that you judged worthwhile after reviewing (never copy unfiltered); if none,
      state so in one line.

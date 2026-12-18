@@ -89,7 +89,7 @@ const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
 
 const CLOSING_PROTOCOL_INSTRUCTIONS = [
   "Closing protocol — when you finish any task for the user, end your reply with, in this order and in the user's language:",
-  '1. Usage: one line with Claude\'s usage (if your client provides a usage tool, read it and report 5 h & weekly limits with reset times, plus context if given; otherwise "not available in this client" — never invent numbers) and, if the task used Gemini (delegated or gemini_ask), Gemini\'s (task tokens across all rounds + remaining quota).',
+  '1. Usage: one line with Claude\'s usage (if your client provides a usage tool, read it and report 5 h & weekly limits as % used, with reset times, plus context if given; otherwise "not available in this client" — never invent numbers) and, if the task used Gemini (delegated or gemini_ask), Gemini\'s (task tokens across all rounds + quota as % left, as the bridge reports it). Label every percentage "used" or "left" so the two are not confused.',
   "2. Suggestions: a separate titled block at the very end, lettered A, B, C… (improvements, side fixes, untested items, decisions) combining yours and any Gemini ## Suggestions you judged worthwhile after reviewing (never copy unfiltered); if none, one line. On the next task's close, log any unanswered suggestions in the workspace's SUGGESTIONS.md as `- [ ] YYYY-MM-DD | T-NNNN | A: <text>`, and remove them when done or discarded.",
   "Board: whenever a delegated task is approved — also when you integrate it from another project's session, or finish it yourself instead of Gemini (quota exhausted, project busy) — write board/reviews/T-NNNN.md with verdict: approved, saying who did it and in which commit; without it the board keeps showing the task as \"to review\" or \"pending\".",
 ].join("\n");
@@ -246,11 +246,11 @@ function formatQuotaSummary(parsed, now = new Date()) {
   const parts = [];
   if (parsed.five_hour !== null) {
     const r = formatShortLocalTime(parsed.five_hour_resets, now);
-    parts.push(`5 h ${parsed.five_hour}%${r ? ` (resets ${r})` : ""}`);
+    parts.push(`5 h ${parsed.five_hour}% left${r ? ` (resets ${r})` : ""}`);
   }
   if (parsed.weekly !== null) {
     const r = formatShortLocalTime(parsed.weekly_resets, now);
-    parts.push(`week ${parsed.weekly}%${r ? ` (resets ${r})` : ""}`);
+    parts.push(`week ${parsed.weekly}% left${r ? ` (resets ${r})` : ""}`);
   }
   return parts.join(", ");
 }
@@ -723,6 +723,12 @@ const SUGGESTIONS_RULE =
   'outside your task, or things left untested worth checking — list them only, do not implement them; write "None", ' +
   "in that language, if there are none).";
 
+const SCREENSHOT_SCRIPT = path.join(ROOT, "tools", "screenshot.mjs");
+
+const SCREENSHOT_RULE =
+  `To visually inspect a web page, you can run \`node "${SCREENSHOT_SCRIPT}" <url|file> --out <png>\` ` +
+  "and open the PNG with your file-reading tool. Only say you inspected a page visually if you actually opened and examined the PNG.";
+
 function executorPrompt(task_id, note, proj, round = 1, environment = [], worktree = null) {
   if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment, worktree);
   return [
@@ -733,6 +739,7 @@ function executorPrompt(task_id, note, proj, round = 1, environment = [], worktr
     "Write ONLY inside this folder. Do not modify board/tasks/, board/reviews/ or PROTOCOL.md.",
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
     ...(AGY_NARRATE ? [NARRATE_RULE] : []),
+    ...(AGY_SKIP_PERMISSIONS ? [SCREENSHOT_RULE] : []), // only when Gemini may run commands
     `When done, create or replace board/results/${task_id}.md following board/templates/result.md, in the language of the task.`,
     SUGGESTIONS_RULE,
     roundText(round, "board/rounds/"),
@@ -766,6 +773,7 @@ function executorPromptProject(task_id, note, proj, round = 1, environment = [],
     `Write only inside this folder (what the task asks for) and your result in ${result}. Do not modify the task, the review or PROTOCOL.md.`,
     AGY_SKIP_PERMISSIONS ? COMMAND_RULES : "Do not run terminal commands.",
     ...(AGY_NARRATE ? [NARRATE_RULE] : []),
+    ...(AGY_SKIP_PERMISSIONS ? [SCREENSHOT_RULE] : []), // only when Gemini may run commands
     `When done, create or replace ${result} following the template, in the language of the task.`,
     SUGGESTIONS_RULE,
     roundText(round, ROUNDS),
