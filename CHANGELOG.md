@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-18
+
 ### Changed
 - `tools/worktree.mjs merge` ends with a warning to commit right away (the changes sit staged in the project's index, where anyone else committing in a shared folder would take them along) and suggests `git commit -m "…" -- <task files>`, limited to the files the merge staged; files that were already staged before the merge are listed and left out.
 - The closing protocol in the `gemini` MCP server's startup `instructions` also asks Claude to write `board/reviews/T-NNNN.md` for every approved task, including tasks integrated from another project's session or finished by Claude instead of Gemini, so the board does not keep showing them as `to review` or `pending`.
@@ -142,7 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...v1.4.1

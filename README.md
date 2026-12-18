@@ -57,7 +57,7 @@ You talk only to Claude. Claude turns your request into tasks, hands them to Gem
 
 | Version | What it added, in one line |
 |---|---|
-| Unreleased | The reasoning level works out of the box (a fresh setup uses a model with a level; without one, the level is skipped with a note instead of failing). Claude always records its review, also for tasks finished outside the bridge. Removing a task's worktree no longer leaves its branch behind when the folder is in use, and `merge` suggests a commit limited to the task's files. |
+| 1.6 | The reasoning level works out of the box (a fresh setup uses a model with a level; without one, the level is skipped with a note instead of failing). Claude always records its review, also for tasks finished outside the bridge. Removing a task's worktree no longer leaves its branch behind when the folder is in use, and `merge` suggests a commit limited to the task's files. |
 | 1.5 | Closing protocol: **Usage** line and lettered **Suggestions** after every task; Gemini suggests too. |
 | 1.4 | Wildcards in `worktree_links`, `worktree.mjs list --stale/--json`, compact `gemini_status`, integrity check also covers the launchers. |
 | 1.3 | Update notice when a new release exists, safe one-click update with rollback, per-project worktree folder. |
