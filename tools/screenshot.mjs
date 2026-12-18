@@ -373,6 +373,16 @@ export async function takeScreenshot({
   env = process.env,
   cwd = process.cwd(),
 } = {}) {
+  // Checked first, before looking for a browser: a folder given as --out is a usage mistake on any machine.
+  if (out) {
+    const requestedOut = path.resolve(cwd, out);
+    if (fs.existsSync(requestedOut) && fs.statSync(requestedOut).isDirectory()) {
+      throw new Error(
+        `--out must be a file path, not a directory: ${requestedOut} (for example ${path.join(requestedOut, "page.png")})`
+      );
+    }
+  }
+
   const found = findBrowser({ platform, env });
   if (!found.browser) {
     throw new Error(found.error);

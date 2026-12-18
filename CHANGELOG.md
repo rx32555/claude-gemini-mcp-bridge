@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
 ### Added
-- `tools/screenshot.mjs`: zero-dependency headless screenshot helper (`node tools/screenshot.mjs <url|file.html> [--out <png>] [--width 1280] [--height 800] [--wait <ms>]`) using installed Chrome, Edge, or Chromium (or `BRIDGE_BROWSER`) with an isolated temporary `--user-data-dir` profile, PNG signature/dimension validation, and exported pure helpers for testing.
+- `tools/screenshot.mjs`: zero-dependency headless screenshot helper (`node tools/screenshot.mjs <url|file.html> [--out <png>] [--width 1280] [--height 800] [--wait <ms>]`) using installed Chrome, Edge, or Chromium (or `BRIDGE_BROWSER`) with an isolated temporary `--user-data-dir` profile, PNG signature/dimension validation, a clear error when `--out` names an existing folder, and exported pure helpers for testing.
 - Brief delegation prompt note in `tools/bridge.mjs` pointing Gemini to the absolute path of `tools/screenshot.mjs` for visual web page checks (both `work/` and sibling `project:` tasks; only when Gemini may run commands, `AGY_SKIP_PERMISSIONS=1`), plus documentation in `CLAUDE.md`, `AGENTS.md`, `README.md`, and `docs/NOTES.md`.
 
 ### Changed
@@ -152,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...v1.4.2

@@ -6104,7 +6104,15 @@ try {
     assert.match(parseScreenshotArgs(["index.html", "--width", "0"]).error ?? "", /Invalid --width/i);
     assert.match(parseScreenshotArgs(["index.html", "--wait", "-5"]).error ?? "", /Invalid --wait/i);
 
-    return "args, --virtual-time-budget, file:// (spaces/accents/drive), PNG header, and CLI validation verified";
+    // --out pointing to an existing folder: clear error before any browser lookup, exit != 0, folder untouched
+    const outDir = path.join(tmpBase, "screenshot-out-is-dir");
+    fs.mkdirSync(outDir, { recursive: true });
+    const rDir = runScript(SCREENSHOT_SCRIPT, ["https://example.com/", "--out", outDir]);
+    assert.notEqual(rDir.status, 0, `--out folder must fail:\nstdout: ${rDir.stdout}\nstderr: ${rDir.stderr}`);
+    assert.match(rDir.stderr + rDir.stdout, /--out must be a file path, not a directory/, `missing clear --out error:\n${rDir.stderr}`);
+    assert.equal(fs.statSync(outDir).isDirectory(), true, "the --out folder must be left as is");
+
+    return "args, --virtual-time-budget, file:// (spaces/accents/drive), PNG header, CLI validation and --out folder error verified";
   });
 
   // 74. screenshot.mjs: real headless capture of a temporary HTML page if a browser is available (skips cleanly if none)
