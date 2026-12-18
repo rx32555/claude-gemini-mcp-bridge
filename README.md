@@ -27,6 +27,45 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
 > Ultra refresh the quota every five hours. For regular use, **a paid plan on both sides is recommended** (e.g. Claude
 > Pro or higher, Google AI Pro or higher); free tiers are fine to try it but run out quickly. One person per plan.
 
+## Highlights
+
+You talk only to Claude. Claude turns your request into tasks, hands them to Gemini, checks the work and reports back.
+
+- 🧠 **Claude picks how hard Gemini thinks.** For every task, Claude chooses Gemini's reasoning level from what you
+  asked: `medium` for mechanical work, `high` for ordinary features and fixes, `xhigh` only for hard bugs or subtle
+  logic. You configure nothing; just say *"use xhigh for this one"* if you want to override it. This matters because
+  higher levels cost far more quota and time ([details](#reasoning-effort-claude-chooses-it)).
+- 👀 **Watch Gemini work, live.** A local page (opened in Claude Desktop's browser panel) shows each step as it
+  happens, how long it took, and short plain-language notes Gemini writes before acting.
+- ✅ **Nothing counts as done until Claude checks it.** Claude re-runs the key checks itself and sends the task back for
+  another round (up to 3) when something is off.
+- 🛡️ **Guardrails you can see.** Every file Gemini changed is listed (and flagged if it is outside the task), paths can
+  be marked `do_not_touch`, the bridge's own files are fingerprinted before and after each run, and a task can run in
+  its own **git worktree** so your working copy stays untouched until Claude merges it.
+- ⛽ **Quota-aware.** Before delegating, you see how much Gemini quota is left; the bridge warns when it is low and
+  refuses at 0 %. Afterwards it reports the tokens the task used.
+- 💡 **Every task ends the same way:** a one-line **Usage** report (Claude's limits, Gemini's tokens and quota) and a
+  lettered **Suggestions** block (A, B, C…) with ideas from both agents, so you can simply answer *"do B"*. Unanswered
+  suggestions are kept in `SUGGESTIONS.md`.
+- 🔄 **Keeps itself up to date.** It checks once a day for a new release and Claude asks whether to apply it; the update
+  (`update.cmd` / `update.sh`) checks for running tasks first and rolls back automatically if anything fails.
+- 💻 **Works where Claude works.** Claude Code (with a terminal) or plain Claude Desktop chat (`gemini_wait` waits inside
+  the server). Its offline test suite (`npm test`, no account or quota needed) runs on Windows, macOS and Linux in
+  GitHub Actions.
+
+### What's new
+
+| Version | What it added, in one line |
+|---|---|
+| Unreleased | The reasoning level works out of the box (a fresh setup uses a model with a level; without one, the level is skipped with a note instead of failing). Claude always records its review, also for tasks finished outside the bridge. |
+| 1.5 | Closing protocol: **Usage** line and lettered **Suggestions** after every task; Gemini suggests too. |
+| 1.4 | Wildcards in `worktree_links`, `worktree.mjs list --stale/--json`, compact `gemini_status`, integrity check also covers the launchers. |
+| 1.3 | Update notice when a new release exists, safe one-click update with rollback, per-project worktree folder. |
+| 1.2 | Live view in the browser panel, `Copy log`, worktree links to folders outside the project. |
+| 1.1 | **Per-task reasoning level chosen by Claude**, quota check, isolated git worktrees, `gemini_wait`, offline tests and CI. |
+
+Full details in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Quick start
 
 1. Get this repository (clone it, or *Code → Download ZIP* and unzip it) and run the setup wizard from its folder:
@@ -49,7 +88,8 @@ wizard keeps your existing configuration by default.
 
 ## How it works
 
-1. Claude writes `work/board/tasks/T-NNNN.md`: goal, deliverables, acceptance criteria, checks to run, limits.
+1. Claude writes `work/board/tasks/T-NNNN.md`: goal, deliverables, acceptance criteria, checks to run, limits, and the
+   reasoning level it chose for Gemini (`effort:`).
 2. Claude calls `gemini_delegate_task`. The bridge launches `agy -p` in the background and returns at once with a local `Live view: http://127.0.0.1:<port>/T-NNNN` URL (openable in Claude Desktop's browser panel or any browser, streaming updates via SSE; `node tools/watch.mjs` is the colored terminal alternative).
 3. Gemini does the work and writes `work/board/results/T-NNNN.md` (including a `## Suggestions` section for ideas, side
    fixes, or untested items, without implementing them).
@@ -93,14 +133,34 @@ The full rules both agents follow are in [`work/PROTOCOL.md`](work/PROTOCOL.md);
 
 Run `npm test` to execute `tools/selftest.mjs`, `tools/cycle-test.mjs` and `tools/setup-test.mjs` offline without an account or Gemini quota (`npm run test:cycle` and `npm run test:setup` run those suites individually).
 
-### Reasoning effort per task
+### Reasoning effort: Claude chooses it
 
-`agy` offers each Gemini model at several reasoning levels, as separate model names (`agy models`:
-`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`). Put `effort: medium` (or `low`, `high`, `xhigh`) in a task header,
-or pass `effort` to `gemini_delegate_task` / `gemini_ask`, and the bridge swaps the level at the end of `AGY_MODEL` for
-that run; without it, `AGY_MODEL` is used as is. It is still just `--model`: no other flag. Higher levels cost a lot more
-quota and time (see the guidance in [`CLAUDE.md`](CLAUDE.md)); `gemini_status`, `gemini_wait` and `tools/wait.mjs` show the model and
-the tokens each run used.
+Gemini can think briefly or at length before acting, and thinking longer costs much more quota and time. **You do not
+have to pick a level.** The rule for choosing it is part of the `gemini_delegate_task` tool itself, so Claude receives
+it in any MCP client and writes an `effort:` line in every task, matched to what you asked:
+
+| Level | Claude uses it for | For example |
+|---|---|---|
+| `low` | trivial checks | "Is the config file still there?" |
+| `medium` | fully specified, mechanical work: docs, renames, config, following a pattern already in the code | "Rename `getUser` to `fetchUser` everywhere" |
+| `high` (the usual one) | ordinary features and bug fixes with tests, changes across a few files | "Add a CSV export with its test" |
+| `xhigh` | hard debugging, subtle logic (money, dates, concurrency, parsing), design left to Gemini, or a round that failed for lack of reasoning | "Some monthly totals are off by one cent" |
+
+What each level cost on the same small problem (all four answers were right):
+
+| | `low` | `medium` | `high` | `xhigh` |
+|---|---|---|---|---|
+| Thinking tokens | 0.5k | 1.2k | 2.5k | 23k |
+| Time | 8 s | 12 s | 22 s | 191 s |
+
+- **To override it**, just tell Claude (*"use xhigh for this one"*, *"keep it cheap"*). Claude can also change the
+  level for a single round, e.g. raise it when a round failed because the problem was harder than it looked.
+- **How it works**: `agy` offers each model once per level (`agy models`: `gemini-4-neon-low`, `-medium`, `-high`,
+  `-xhigh`). The bridge swaps the level at the end of `AGY_MODEL` for that run. It is still only `--model`: no other
+  flag. The setup wizard proposes a model whose name ends in its level (`gemini-4-neon-high`); if your `AGY_MODEL` is
+  empty or has no level in its name, the bridge runs with it as is and tells Claude the level was not applied.
+- **To see what it spent**: `gemini_status`, `gemini_wait` and `tools/wait.mjs` show the model and the tokens of each
+  run; when quota is low and the task uses `xhigh`, the bridge suggests a lower level.
 
 ### Isolated tasks (git worktree)
 
@@ -176,7 +236,7 @@ optional):
 | `AGY_PATH` | auto-detected | Path to `agy` |
 | `AGY_MODE` | `accept-edits` | `accept-edits`, `auto` or `plan` |
 | `AGY_MINUTES` | `20` | Time limit per task |
-| `AGY_MODEL` | agy's default | Model passed with `--model`. To let tasks choose their reasoning effort, use one whose name ends in its level (e.g. `gemini-4-neon-high`) |
+| `AGY_MODEL` | `gemini-4-neon-high` (proposed by the setup; empty = agy's default) | Model passed with `--model`. Its name must end in a level (`-low`, `-medium`, `-high`, `-xhigh`) for Claude's per-task reasoning level to apply; otherwise the level is skipped with a note |
 | `AGY_SKIP_PERMISSIONS` | off | `1` passes `--dangerously-skip-permissions` (see below) |
 | `AGY_NARRATE` | `1` (on) | `1` asks Gemini to narrate in 1–2 sentences before each group of actions (shown as `💬` in the live view); `0` omits that prompt instruction to save output tokens |
 | `AGY_QUOTA_CHECK` | `1` (on) | `1` runs `agy usage` before delegating (to show remaining quota, warn when low, and block at 0%) and once more when a run finishes (recording `quota_after` for the closing `Usage:` line); `0` skips both checks (saves ~1–2 s per call) |

@@ -167,20 +167,22 @@ function taskProject(task_id, projectParam) {
 // family lacks (e.g. carbon has no xhigh) makes agy fail at once with the list of models, without spending quota.
 const EFFORTS = ["low", "medium", "high", "xhigh"];
 
-// effort (from the call or the task's `effort:`; empty = AGY_MODEL as is) -> { model, effort } or { error }.
+// effort (from the call or the task's `effort:`; empty = AGY_MODEL as is) -> { model, effort, note } or { error }.
+// Valid effort values with an unset or level-less AGY_MODEL no longer fail: the run proceeds with AGY_MODEL as is
+// (or without --model when empty) and returns a Note explaining why the requested level was not applied.
 function modelFor(effort) {
-  const base = process.env.AGY_MODEL || "";
+  const base = (process.env.AGY_MODEL || "").trim();
   const e = (effort ?? "").trim().toLowerCase();
-  if (!e) return { model: base || null, effort: null };
+  if (!e) return { model: base || null, effort: null, note: null };
   if (!EFFORTS.includes(e)) return { error: `Invalid effort: "${effort}". Use one of: ${EFFORTS.join(", ")}.` };
   const m = base.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
-  if (!m)
-    return {
-      error:
-        `An effort level needs AGY_MODEL set to a model whose name ends in its level (e.g. gemini-4-neon-high; see \`agy models\`). ` +
-        `AGY_MODEL is ${base ? `"${base}"` : "not set"}. Delegate without effort, or set AGY_MODEL in the MCP config.`,
-    };
-  return { model: `${m[1]}-${e}`, effort: e };
+  if (!m) {
+    const note = base
+      ? `requested effort "${e}" was not applied because AGY_MODEL ("${base}") does not end in a level (running with "${base}" as is). To enable per-task effort, set AGY_MODEL to a model ending in its level (e.g. gemini-4-neon-high; see \`agy models\`).`
+      : `requested effort "${e}" was not applied because AGY_MODEL is not set (running with agy's default model). To enable per-task effort, set AGY_MODEL to a model ending in its level (e.g. gemini-4-neon-high; see \`agy models\`).`;
+    return { model: base || null, effort: null, note };
+  }
+  return { model: `${m[1]}-${e}`, effort: e, note: null };
 }
 
 // ------------------------------------------------ quota check (`agy usage`)
@@ -1524,8 +1526,9 @@ function registerGemini(server) {
         "Gemini writes its report to board/results/<task_id>.md. Wait with tools/wait.mjs (in a terminal) or gemini_wait (without a terminal), or check gemini_status. " +
         "If the task header has `project: <sibling folder>`, Gemini works in that folder (one task at a time per project); otherwise in work/. " +
         "With `isolation: worktree` (in the task header or config/projects.json), Gemini runs in an isolated git worktree on branch bridge/<task_id> without touching the original project folder. " +
-        "Reasoning effort: set `effort:` in every task header (or this call's `effort` for one round); empty = the configured " +
-        "model. Each level costs several times the one below, so choose by difficulty: medium = fully specified, mechanical work " +
+        "Reasoning effort: choose `effort:` in every task header (or `effort` here for one round) according to task difficulty; " +
+        "empty = configured model, and if AGY_MODEL does not end in a level it is ignored with a note. " +
+        "Each level costs several times the one below: medium = fully specified, mechanical work " +
         "(docs, renames, config, following an existing pattern, a fix whose exact change the task spells out); high = the usual " +
         "choice (ordinary features and bug fixes with tests, changes across a few files); xhigh = hard debugging, subtle logic " +
         "(money, dates, concurrency, parsing), design left to Gemini, or a round that failed for lack of reasoning; low = trivial checks.",
@@ -1536,7 +1539,7 @@ function registerGemini(server) {
         effort: z
           .string()
           .optional()
-          .describe("Optional reasoning effort for this round (low, medium, high, xhigh); overrides the task header's `effort:`"),
+          .describe("Optional reasoning effort for this round (low, medium, high, xhigh); overrides the task header's `effort:` (ignored with a note if AGY_MODEL has no level)"),
       },
     },
     async ({ task_id, note, project, effort }) => {
@@ -1782,10 +1785,12 @@ function registerGemini(server) {
           `When it finishes there will be a report in board/results/${task_id}.md.\n` +
           (worktreeNotes.length ? worktreeNotes.join("\n") + "\n" : "") +
           (environment.summary.length ? `Project environment (config/projects.json): ${environment.summary.join("; ")}.\n` : "") +
-          (chosen.effort
-            ? ""
-            : `Note: ${task_id} has no \`effort:\` in its header, so it runs on ${model || "agy's default model"} as configured. ` +
-              "Set effort: low, medium, high or xhigh in the task (see this tool's description) to match the cost to the task.\n") +
+          (chosen.note
+            ? `Note: ${chosen.note}\n`
+            : chosen.effort
+              ? ""
+              : `Note: ${task_id} has no \`effort:\` in its header, so it runs on ${model || "agy's default model"} as configured. ` +
+                "Set effort: low, medium, high or xhigh in the task (see this tool's description) to match the cost to the task.\n") +
           environment.warnings.map((w) => `Note: ${w}\n`).join("") +
           taskCheck.notes.map((n) => `Note: ${task_id} [${n.field}]: ${n.message}.\n`).join("") +
           (roundError
@@ -1889,7 +1894,10 @@ function registerGemini(server) {
       inputSchema: {
         question: z.string(),
         project: z.string().optional().describe("Sibling folder where Gemini runs (empty = work/)"),
-        effort: z.string().optional().describe("Optional reasoning effort (low, medium, high, xhigh); empty = the configured model"),
+        effort: z
+          .string()
+          .optional()
+          .describe("Optional reasoning effort chosen by difficulty (low, medium, high, xhigh); empty = configured model; ignored with a note if AGY_MODEL does not end in a level"),
       },
     },
     async ({ question, project, effort }) => {
@@ -1911,16 +1919,22 @@ function registerGemini(server) {
         : `${readOnly} Answer in the language of the question.\n\nQuestion: ${question}`;
       const r = await run(AGY, agyArgs(prompt, "plan", 5, false, "json", chosen.model), { minutes: 6, label: "ask-gemini", cwd: proj.dir });
       const j = tryJSON(r.stdout);
+      const effortNoteSuffix = chosen.note ? `\nNote: ${chosen.note}` : "";
       if (j && !String(j.response ?? "").trim() && j.denied_actions?.length) {
         const actions = [...new Set(j.denied_actions.map((a) => a.display_name || a.action))].join(", ");
         return fail(
           `Gemini did not answer: agy blocked ${actions}. In questions (plan mode) commands are not run and nothing is read outside ` +
             `${proj.name ? `folder ${proj.name}` : "work/"}, and one blocked attempt is enough to empty the reply. ` +
             `Rephrase the question so it can be answered by reading inside that folder, or delegate a task. ` +
-            `Log: ${r.log ? path.relative(WORK, r.log) : "(no log)"}`
+            `Log: ${r.log ? path.relative(WORK, r.log) : "(no log)"}` +
+            effortNoteSuffix
         );
       }
-      return summarize(r, "response");
+      const res = summarize(r, "response");
+      if (effortNoteSuffix && res.content?.[0]?.text !== undefined) {
+        res.content[0].text += effortNoteSuffix;
+      }
+      return res;
     }
   );
 }

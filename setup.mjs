@@ -32,6 +32,9 @@ const ROOT = path.dirname(SELF_PATH);
 const WIN = process.platform === "win32";
 const MAC = process.platform === "darwin";
 const HOME = os.homedir();
+// Default AGY_MODEL proposed on fresh installs: ends in a reasoning-effort suffix (-low/-medium/-high/-xhigh) so
+// Claude can choose reasoning effort per task out of the box. Update this constant if Google renames agy models.
+const DEFAULT_AGY_MODEL = "gemini-4-neon-high";
 let flags = new Set();
 let interactive = false;
 let TIMEOUT = 10;
@@ -1257,10 +1260,12 @@ if (!keepCurrent) {
   if (lastAnswerKind === "typed") explicitUserEdit = true;
   minutes = await ask("AGY_MINUTES (time limit per task)", String(curMinutes));
   if (lastAnswerKind === "typed") explicitUserEdit = true;
+  info('AGY_MODEL: the level suffix (-low/-medium/-high/-xhigh) lets Claude pick reasoning effort per task (see `agy models`).');
+  const defaultModel = curModel || DEFAULT_AGY_MODEL;
   const modelPrompt = curModel
     ? 'AGY_MODEL (Enter = keep, "-" = agy\'s default)'
-    : "AGY_MODEL (empty = agy's default)";
-  const rawModel = await ask(modelPrompt, curModel);
+    : 'AGY_MODEL (Enter = default, "-" = agy\'s default)';
+  const rawModel = await ask(modelPrompt, defaultModel);
   if (lastAnswerKind === "typed") explicitUserEdit = true;
   model = rawModel === "-" ? "" : rawModel;
   info("AGY_SKIP_PERMISSIONS=1 passes --dangerously-skip-permissions: Gemini runs commands (tests, builds) without asking,");

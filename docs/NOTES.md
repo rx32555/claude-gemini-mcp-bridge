@@ -38,6 +38,14 @@ Things learned while building and using the bridge. Versions matter: these were 
 - Measured on one small reasoning question (`--mode plan`, all four answered correctly): thinking tokens 535 / 1,155 /
   2,475 / 23,478 and 8 / 12 / 22 / 191 s for low / medium / high / xhigh. The final `result` event (`json` and
   `stream-json`) carries `usage` (input, output, thinking, cache read); the bridge stores it in the task's state.
+- **Why an empty or level-less `AGY_MODEL` is a `Note:`, not an error**: `gemini_delegate_task`'s description instructs
+  Claude to set `effort:` on every task, so failing on a valid `effort` when `AGY_MODEL` is unset (agy's default) or
+  points to a level-less model name would break delegation out of the box or on custom families. Instead, `setup.mjs`
+  proposes `gemini-4-neon-high` (`DEFAULT_AGY_MODEL`) on fresh installs so per-task effort works immediately, and
+  `modelFor()` in `tools/bridge.mjs` falls back to running with `AGY_MODEL` as is (omitting `--model` when empty),
+  records the actual model (or `null`) in the run state so `gemini_status` and `wait.mjs` never misreport the level, and
+  returns a `Note:` explaining why the requested level was not applied and how to enable it. Unknown `effort` values
+  (e.g. `turbo`) are still rejected before launching `agy`.
 
 ## Quota check (`agy usage`, agy 1.5.31)
 

@@ -59,9 +59,13 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
 ### Reasoning effort
 
 Set `effort:` in every task header (or `effort` in `gemini_delegate_task` for one round): `low`, `medium`, `high` or
-`xhigh`. The bridge swaps the level at the end of `AGY_MODEL` (`gemini-4-neon-xhigh` → `gemini-4-neon-medium`). Each
-level costs much more than the one below: on the same small problem Gemini used 0.5k / 1.2k / 2.5k / 23k thinking tokens
-from low to xhigh, and xhigh took 9 times as long as high, all with the right answer.
+`xhigh`. The bridge swaps the level at the end of `AGY_MODEL` (`gemini-4-neon-xhigh` → `gemini-4-neon-medium`); fresh
+installs default `AGY_MODEL` to `gemini-4-neon-high` so this works out of the box. If `AGY_MODEL` is unset (agy's
+default) or its name does not end in a level, the bridge still runs with `AGY_MODEL` as is (or without `--model`) and
+returns a `Note:` explaining why the requested level was not applied and how to enable it (invalid effort names still
+fail before launching agy). Each level costs much more than the one below: on the same small problem Gemini used
+0.5k / 1.2k / 2.5k / 23k thinking tokens from low to xhigh, and xhigh took 9 times as long as high, all with the right
+answer.
 
 - `medium`: fully specified, mechanical work: docs, renames, config, following a pattern already in the code, a fix whose
   exact change the task spells out.

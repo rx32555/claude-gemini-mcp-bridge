@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The closing protocol in the `gemini` MCP server's startup `instructions` also asks Claude to write `board/reviews/T-NNNN.md` for every approved task, including tasks integrated from another project's session or finished by Claude instead of Gemini, so the board does not keep showing them as `to review` or `pending`.
+- The sample task `T-0001` created by the setup (`work/board/templates/example-task.md`) now has `effort: low`, so the first delegation already exercises the per-task reasoning level.
+- `README.md`: new **Highlights** and **What's new** sections, and the reasoning-effort section rewritten around Claude choosing the level (with examples and measured cost per level).
+- `setup.mjs` now proposes `gemini-4-neon-high` (`DEFAULT_AGY_MODEL`) on fresh installs (with an `info()` note explaining that the level suffix enables per-task reasoning effort; `"-"` still leaves `agy`'s default, and existing `AGY_MODEL` values are preserved) so Claude's per-task `effort:` selection works out of the box.
+- Updated `gemini_delegate_task` and `gemini_ask` descriptions to clarify that Claude chooses reasoning effort by task difficulty and that the bridge ignores `effort` with a `Note:` when `AGY_MODEL` does not end in a level.
+
+### Fixed
+- `modelFor()` in `tools/bridge.mjs` no longer rejects valid `effort` values when `AGY_MODEL` is empty or does not end in a level suffix: both `gemini_delegate_task` and `gemini_ask` now proceed with `AGY_MODEL` as is (omitting `--model` when empty), record the actual model (not the unapplied level) in run state and reports, and include a `Note:` explaining why the level was not applied and how to enable it; invalid `effort` values (e.g. `turbo`) still fail before launching `agy`.
 
 ## [1.5.0] - 2026-12-18
 

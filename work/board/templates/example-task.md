@@ -8,6 +8,7 @@ reviewer: claude
 depends_on: []
 project:
 do_not_touch:
+effort: low
 ---
 
 ## Goal

@@ -627,8 +627,8 @@ try {
     return "model=gemini-4-neon-medium, wait.mjs exit=0";
   });
 
-  // 2. Call effort overrides header; invalid effort and level-less AGY_MODEL fail without launching fake-agy
-  await runCheck("[2/71] call effort override, invalid effort, and AGY_MODEL without level", async () => {
+  // 2. Call effort overrides header; invalid effort fails without launching; level-less or empty AGY_MODEL runs with a Note
+  await runCheck("[2/71] call effort override, invalid effort, and level-less/empty AGY_MODEL fallback Note", async () => {
     fs.writeFileSync(
       path.join(tmpBoard, "tasks", "T-0002.md"),
       makeTask({
@@ -656,20 +656,75 @@ try {
 
     const countBeforeErrors = afterOverride.length;
     const badEffort = await client.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "turbo" } });
-    assert.equal(badEffort.isError, true, "invalid effort must fail");
+    assert.equal(badEffort.isError, true, "invalid effort must fail on gemini_delegate_task");
     assert.match(badEffort.content[0]?.text ?? "", /Invalid effort/i);
+    const badAskEffort = await client.callTool({ name: "gemini_ask", arguments: { question: "hi", effort: "turbo" } });
+    assert.equal(badAskEffort.isError, true, "invalid effort must fail on gemini_ask");
+    assert.match(badAskEffort.content[0]?.text ?? "", /Invalid effort/i);
     assert.equal(readFakeLog().length, countBeforeErrors, "fake-agy must not launch on invalid effort");
 
+    // Level-less AGY_MODEL ("gemini-4-neon") + effort: high -> launches with --model gemini-4-neon and returns Note:
     const noLevelClient = await openGemini({ AGY_MODEL: "gemini-4-neon" });
     try {
-      const noLevel = await noLevelClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002" } });
-      assert.equal(noLevel.isError, true, "AGY_MODEL without level must fail when effort is set");
-      assert.match(noLevel.content[0]?.text ?? "", /ends in its level/i);
+      const noLevel = await noLevelClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "high" } });
+      assert.equal(noLevel.isError, undefined, `level-less AGY_MODEL must not fail delegation: ${noLevel.content[0]?.text}`);
+      const noLevelText = noLevel.content[0]?.text ?? "";
+      assert.match(noLevelText, /^Note:.*requested effort "high" was not applied.*gemini-4-neon.*gemini-4-neon-high.*agy models/m, `missing level-less Note:\n${noLevelText}`);
+      assert.doesNotMatch(noLevelText, /has no `effort:`/, "must not claim task lacks effort when effort was ignored");
+      assert.doesNotMatch(noLevelText, /\(effort high\b/, "must not claim unapplied effort was used");
+
+      const { state: noLevelState, statusText: noLevelStatus } = await waitForTask(noLevelClient, "T-0002");
+      assert.equal(flagValue(lastPromptRun().args, "--model"), "gemini-4-neon", "fake-agy should receive --model gemini-4-neon as is");
+      assert.equal(noLevelState.model, "gemini-4-neon", `state.model must stay gemini-4-neon, got ${noLevelState.model}`);
+      assert.match(noLevelStatus, /^\s*model:\s*gemini-4-neon\b/m, `status should report gemini-4-neon:\n${noLevelStatus}`);
+      assert.doesNotMatch(noLevelStatus, /^\s*model:\s*gemini-4-neon-high\b/m, `status must not report unapplied level:\n${noLevelStatus}`);
+
+      const askNoLevel = await noLevelClient.callTool({ name: "gemini_ask", arguments: { question: "Quick check?", effort: "high" } });
+      assert.equal(flagValue(lastPromptRun().args, "--model"), "gemini-4-neon", "gemini_ask should pass --model gemini-4-neon as is");
+      assert.match(askNoLevel.content[0]?.text ?? "", /^Note:.*requested effort "high" was not applied.*gemini-4-neon.*gemini-4-neon-high.*agy models/m, `gemini_ask missing level-less Note:\n${askNoLevel.content[0]?.text}`);
     } finally {
       await noLevelClient.close().catch(() => {});
     }
-    assert.equal(readFakeLog().length, countBeforeErrors, "fake-agy must not launch when AGY_MODEL has no level");
-    return "override=high, 0 spawns on invalid cases";
+
+    // Empty AGY_MODEL + effort: high -> launches without --model and returns Note: (delegate + ask)
+    writeScenario({
+      writes: [
+        { path: "projects/demo/t2.txt", content: "empty model run\n" },
+        { path: "board/results/T-0002.md", content: makeResult({ id: "T-0002", round: 1, status: "done" }) },
+      ],
+      response: "Empty-model answer.",
+    });
+    const emptyModelClient = await openGemini({ AGY_MODEL: "" });
+    try {
+      const emptyDel = await emptyModelClient.callTool({ name: "gemini_delegate_task", arguments: { task_id: "T-0002", effort: "high" } });
+      assert.equal(emptyDel.isError, undefined, `empty AGY_MODEL must not fail delegation: ${emptyDel.content[0]?.text}`);
+      const emptyDelText = emptyDel.content[0]?.text ?? "";
+      assert.match(emptyDelText, /^Note:.*requested effort "high" was not applied.*AGY_MODEL is not set.*gemini-4-neon-high.*agy models/m, `missing empty-model Note:\n${emptyDelText}`);
+      assert.doesNotMatch(emptyDelText, /has no `effort:`/, "must not claim task lacks effort when effort was ignored");
+      assert.doesNotMatch(emptyDelText, /\(effort high\b/, "must not claim unapplied effort was used");
+
+      const { state: emptyState, statusText: emptyStatus } = await waitForTask(emptyModelClient, "T-0002");
+      assert.equal(emptyState.status, "finished", `expected finished, got ${emptyState.status}`);
+      assert.equal(lastPromptRun().args.includes("--model"), false, `fake-agy must launch without --model: ${JSON.stringify(lastPromptRun().args)}`);
+      assert.equal(emptyState.model, null, `state.model must be null when AGY_MODEL is empty, got ${emptyState.model}`);
+      assert.match(emptyStatus, /model:\s*agy's default/, `status should report agy's default:\n${emptyStatus}`);
+      assert.doesNotMatch(emptyStatus, /gemini-4-neon-high/, `status must not report unapplied level:\n${emptyStatus}`);
+
+      const waitEmpty = runScript(WAIT_SCRIPT, ["T-0002"]);
+      assert.equal(waitEmpty.status, 0, `wait.mjs exited ${waitEmpty.status}:\n${waitEmpty.stdout}\n${waitEmpty.stderr}`);
+      assert.match(waitEmpty.stdout, /model:\s*agy's default/, `wait.mjs should report agy's default:\n${waitEmpty.stdout}`);
+      assert.doesNotMatch(waitEmpty.stdout, /gemini-4-neon-high/, `wait.mjs must not report unapplied level:\n${waitEmpty.stdout}`);
+
+      const askEmpty = await emptyModelClient.callTool({ name: "gemini_ask", arguments: { question: "Quick check?", effort: "high" } });
+      assert.equal(askEmpty.isError, false, `gemini_ask with empty AGY_MODEL failed: ${askEmpty.content[0]?.text}`);
+      assert.equal(lastPromptRun().args.includes("--model"), false, `gemini_ask must launch without --model: ${JSON.stringify(lastPromptRun().args)}`);
+      const askEmptyText = askEmpty.content[0]?.text ?? "";
+      assert.ok(askEmptyText.includes("Empty-model answer."), `gemini_ask missing answer:\n${askEmptyText}`);
+      assert.match(askEmptyText, /^Note:.*requested effort "high" was not applied.*AGY_MODEL is not set.*gemini-4-neon-high.*agy models/m, `gemini_ask missing empty-model Note:\n${askEmptyText}`);
+    } finally {
+      await emptyModelClient.close().catch(() => {});
+    }
+    return "override=high, turbo rejected (0 spawns), level-less & empty AGY_MODEL proceed with Note";
   });
 
   // 3. Files changed: deliverable, outside Deliverables (⚠), and do_not_touch (⛔)
