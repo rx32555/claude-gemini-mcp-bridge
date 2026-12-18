@@ -178,6 +178,14 @@ Things learned while building and using the bridge. Versions matter: these were 
   worktree, and `{ path, from }` objects, plus any git-ignored symlink pointing outside the worktree) via `fs.lstatSync`
   + `fs.unlinkSync`. On Windows (Node 22+) and POSIX, `fs.unlinkSync` deletes only the junction/symlink itself without
   recursing into the target, guaranteeing the original folder's contents stay intact.
+- **A worktree folder that cannot be deleted**: `git worktree remove` deletes the folder's contents and then its admin
+  entry in `.git/worktrees/` **even when deleting the folder itself fails** (on Windows, a folder another process has as
+  its current directory gives "Permission denied"). git exits non-zero, but the worktree is already unregistered, so a
+  retry fails with "is not a working tree". `worktree.mjs` therefore checks `git worktree list` after a failed removal:
+  if the worktree is gone from the list, it counts as removed, deletes the branch, removes the folder if empty and
+  otherwise prints a `Note:` naming it. A later `discard --yes` treats an empty, unlisted folder the same way. Reproduced
+  with git 2.55 on Windows 10 (a `node` process with `cwd` inside the worktree); `tools/cycle-test.mjs` check 26 covers
+  it (read-only parent folder on macOS/Linux).
 - **Listing and auditing worktrees (`worktree.mjs list`)**: `node tools/worktree.mjs list [--stale] [--json]` is read-only
   and scans `BRIDGE_WORKTREES_DIR`, every per-project `worktrees_dir` from `config/projects.json`, recorded task states,
   and `bridge/*` branches across git repos in `BRIDGE_PROJECTS_ROOT`. A non-running worktree is flagged `stale` when its

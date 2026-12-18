@@ -435,6 +435,37 @@ function suggestedCommitMessage(taskId) {
   return `${taskId}: integrate changes from Gemini`;
 }
 
+// Whether git still lists worktreeDir among projectDir's worktrees. Unknown (git failed) counts as registered.
+function worktreeRegistered(projectDir, worktreeDir) {
+  const out = git(projectDir, ["worktree", "list", "--porcelain"]);
+  if (out == null) return true;
+  return parseWorktreeListPorcelain(out).some((w) => samePath(w.dir, worktreeDir));
+}
+
+// `git worktree remove` -> { ok, leftover, error }. git unregisters a worktree (deletes its admin entry) even when it
+// cannot delete the folder itself, e.g. on Windows while another process has it as its current directory; a retry
+// then fails with "is not a working tree" and the branch would be left behind. So when the removal fails but git no
+// longer lists the worktree, treat it as removed and only report the folder that is left (deleted here if empty).
+function removeWorktree(projectDir, worktreeDir, force) {
+  const res = gitRun(projectDir, ["worktree", "remove", ...(force ? ["--force"] : []), worktreeDir]);
+  if (res.status === 0) return { ok: true, leftover: null, error: null };
+  const error = (res.stderr || res.stdout || "").trim();
+  if (worktreeRegistered(projectDir, worktreeDir)) return { ok: false, leftover: null, error };
+  if (fs.existsSync(worktreeDir)) {
+    try {
+      if (fs.readdirSync(worktreeDir).length === 0) fs.rmdirSync(worktreeDir);
+    } catch {}
+  }
+  return { ok: true, leftover: fs.existsSync(worktreeDir) ? worktreeDir : null, error };
+}
+
+function leftoverNote(rm) {
+  return (
+    `Note: git unregistered the worktree but could not delete its folder ${rm.leftover} ` +
+    `(${rm.error || "in use by another process?"}). Delete it once nothing is using it (a terminal, server or editor open in it).`
+  );
+}
+
 function parseWorktreeListPorcelain(out) {
   const items = [];
   if (!out) return items;
@@ -1157,8 +1188,8 @@ if (action === "merge") {
 
   // Step 4: unlink worktree_links safely first, remove worktree, and delete branch.
   const unlinked = unlinkWorktreeLinks(proj.dir, worktreeDir, proj.name);
-  let rmRes = gitRun(proj.dir, ["worktree", "remove", worktreeDir]);
-  if (rmRes.status !== 0) {
+  let rm = removeWorktree(proj.dir, worktreeDir, false);
+  if (!rm.ok) {
     const remainingLinks = findWorktreeLinks(proj.dir, worktreeDir, proj.name);
     if (remainingLinks.length) {
       fail(
@@ -1166,11 +1197,11 @@ if (action === "merge") {
           "refusing to force-remove the worktree."
       );
     }
-    rmRes = gitRun(proj.dir, ["worktree", "remove", "--force", worktreeDir]);
+    rm = removeWorktree(proj.dir, worktreeDir, true);
   }
-  if (rmRes.status !== 0) {
+  if (!rm.ok) {
     fail(
-      `Changes were staged in ${proj.dir}, but could not remove worktree ${worktreeDir}: ${(rmRes.stderr || rmRes.stdout || "").trim()}\n` +
+      `Changes were staged in ${proj.dir}, but could not remove worktree ${worktreeDir}: ${rm.error}\n` +
         `Branch ${branch} was kept. Clean up manually or re-run: node tools/worktree.mjs ${taskId} discard --yes`
     );
   }
@@ -1190,6 +1221,7 @@ if (action === "merge") {
     console.log(`Unlinked worktree_links safely (originals untouched): ${unlinked.join(", ")}.`);
   }
   console.log(`Removed worktree ${worktreeDir} and deleted branch ${branch}.`);
+  if (rm.leftover) console.log(leftoverNote(rm));
   console.log("\nStaged changes:");
   console.log(stagedStat || "(none)");
   console.log("\nSuggested commit command:");
@@ -1199,7 +1231,17 @@ if (action === "merge") {
 
 // ---------------------------------------------------------------- discard
 if (action === "discard") {
-  const dirExists = fs.existsSync(worktreeDir);
+  let dirExists = fs.existsSync(worktreeDir);
+  // An empty folder git no longer lists is what an interrupted removal leaves behind: drop it and clean up the branch.
+  if (dirExists && !worktreeRegistered(proj.dir, worktreeDir) && fs.readdirSync(worktreeDir).length === 0) {
+    if (yesFlag) {
+      try {
+        fs.rmdirSync(worktreeDir);
+      } catch {}
+    }
+    console.log(`Note: ${worktreeDir} is an empty folder git no longer lists as a worktree${yesFlag ? " (removed)" : ""}.`);
+    dirExists = false;
+  }
   const branchExists = gitRun(proj.dir, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).status === 0;
   if (!dirExists && !branchExists) {
     fail(`Nothing to discard for ${taskId}: worktree (${worktreeDir}) and branch (${branch}) do not exist.`);
@@ -1228,15 +1270,16 @@ if (action === "discard") {
   }
 
   let unlinked = [];
+  let rm = null;
   if (dirExists) {
     unlinked = unlinkWorktreeLinks(proj.dir, worktreeDir, proj.name);
     const remainingLinks = findWorktreeLinks(proj.dir, worktreeDir, proj.name);
     if (remainingLinks.length) {
       fail(`Refusing to remove worktree: worktree_links still present (${remainingLinks.map((l) => l.rel).join(", ")}).`);
     }
-    const rmRes = gitRun(proj.dir, ["worktree", "remove", "--force", worktreeDir]);
-    if (rmRes.status !== 0) {
-      fail(`Could not remove worktree ${worktreeDir}: ${(rmRes.stderr || rmRes.stdout || "").trim()}`);
+    rm = removeWorktree(proj.dir, worktreeDir, true);
+    if (!rm.ok) {
+      fail(`Could not remove worktree ${worktreeDir}: ${rm.error}`);
     }
   } else {
     gitRun(proj.dir, ["worktree", "prune"]);
@@ -1254,6 +1297,7 @@ if (action === "discard") {
     console.log(`Unlinked worktree_links safely (originals untouched): ${unlinked.join(", ")}.`);
   }
   if (dirExists) console.log(`Removed worktree: ${worktreeDir}`);
+  if (rm?.leftover) console.log(leftoverNote(rm));
   if (branchExists) console.log(`Deleted branch: ${branch}`);
   process.exit(0);
 }

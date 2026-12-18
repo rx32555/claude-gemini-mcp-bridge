@@ -5,7 +5,7 @@
 //   node tools/cycle-test.mjs    (also: npm run test:cycle, or npm test)
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -2180,7 +2180,44 @@ try {
     const againRes = runScript(WORKTREE_SCRIPT, ["T-0027", "discard", "--yes"]);
     assert.notEqual(againRes.status, 0, "discarding an already-removed worktree must exit non-zero");
     assert.match(againRes.stderr, /Nothing to discard/i);
-    return "dry-run kept all, --yes removed worktree & branch, witness intact";
+
+    // Folder that cannot be deleted (Windows: another process has it as its current directory; elsewhere: read-only
+    // parent). git then unregisters the worktree but fails; discard must still delete the branch and report the folder.
+    runGit(wtOpsDir, ["worktree", "add", wt27Dir, "-b", "bridge/T-0027"]);
+    const lockParent = path.dirname(wt27Dir);
+    let holder = null;
+    if (process.platform === "win32") {
+      holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { cwd: wt27Dir, stdio: "ignore" });
+      await new Promise((r) => setTimeout(r, 500));
+    } else {
+      fs.chmodSync(lockParent, 0o555);
+    }
+    let lockedRes;
+    try {
+      lockedRes = runScript(WORKTREE_SCRIPT, ["T-0027", "discard", "--yes"]);
+    } finally {
+      if (holder) {
+        holder.kill();
+        await new Promise((r) => setTimeout(r, 500));
+      } else {
+        fs.chmodSync(lockParent, 0o755);
+      }
+    }
+    assert.equal(lockedRes.status, 0, `discard with a locked folder must not fail:\n${lockedRes.stdout}\n${lockedRes.stderr}`);
+    assert.equal(branchExists(wtOpsDir, "bridge/T-0027"), false, "branch must be deleted even if the folder could not be");
+    assert.doesNotMatch(runGit(wtOpsDir, ["worktree", "list", "--porcelain"]), /wt-ops-app-T-0027/, "worktree must be unregistered");
+    const leftover = fs.existsSync(wt27Dir);
+    if (leftover) assert.match(lockedRes.stdout, /could not delete its folder/i, `missing leftover note:\n${lockedRes.stdout}`);
+
+    // The state such a removal leaves (empty unregistered folder + branch) is cleaned up by a later discard.
+    fs.mkdirSync(wt27Dir, { recursive: true });
+    runGit(wtOpsDir, ["branch", "bridge/T-0027"]);
+    const staleRes = runScript(WORKTREE_SCRIPT, ["T-0027", "discard", "--yes"]);
+    assert.equal(staleRes.status, 0, `discard of the leftover state failed:\n${staleRes.stdout}\n${staleRes.stderr}`);
+    assert.match(staleRes.stdout, /empty folder git no longer lists/i, `missing leftover notice:\n${staleRes.stdout}`);
+    assert.equal(fs.existsSync(wt27Dir), false, "empty leftover folder must be removed");
+    assert.equal(branchExists(wtOpsDir, "bridge/T-0027"), false, "leftover branch must be deleted");
+    return `dry-run kept all, --yes removed worktree & branch, witness intact; locked folder: branch deleted${leftover ? ", folder reported" : " (folder was deletable here)"}; leftover state cleaned`;
   });
 
   // 27. worktree.mjs CLI validation: bad args, non-worktree task, and unrecorded task exit non-zero

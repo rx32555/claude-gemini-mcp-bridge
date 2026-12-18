@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `gemini_delegate_task` and `gemini_ask` descriptions to clarify that Claude chooses reasoning effort by task difficulty and that the bridge ignores `effort` with a `Note:` when `AGY_MODEL` does not end in a level.
 
 ### Fixed
+- `tools/worktree.mjs merge` / `discard --yes` no longer leave the `bridge/T-NNNN` branch behind when the worktree folder cannot be deleted (on Windows, e.g. while a terminal, server or editor has it as its current directory). git unregisters the worktree even when the folder deletion fails, so the old retry failed with "is not a working tree"; now the removal counts as done, the branch is deleted, and a `Note:` names the folder left (removed if empty). A later `discard --yes` also cleans up an empty folder git no longer lists plus its branch.
 - `modelFor()` in `tools/bridge.mjs` no longer rejects valid `effort` values when `AGY_MODEL` is empty or does not end in a level suffix: both `gemini_delegate_task` and `gemini_ask` now proceed with `AGY_MODEL` as is (omitting `--model` when empty), record the actual model (not the unapplied level) in run state and reports, and include a `Note:` explaining why the level was not applied and how to enable it; invalid `effort` values (e.g. `turbo`) still fail before launching `agy`.
 
 ## [1.5.0] - 2026-12-18
