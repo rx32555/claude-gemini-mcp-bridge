@@ -31,25 +31,25 @@ Claude ──MCP──► tools/bridge.mjs gemini ──► agy -p (headless, of
 
 You talk only to Claude. Claude turns your request into tasks, hands them to Gemini, checks the work and reports back.
 
-- 🧠 **Claude picks how hard Gemini thinks.** For every task, Claude chooses Gemini's reasoning level from what you
+- **Claude picks how hard Gemini thinks.** For every task, Claude chooses Gemini's reasoning level from what you
   asked: `medium` for mechanical work, `high` for ordinary features and fixes, `xhigh` only for hard bugs or subtle
   logic. You configure nothing; just say *"use xhigh for this one"* if you want to override it. This matters because
   higher levels cost far more quota and time ([details](#reasoning-effort-claude-chooses-it)).
-- 👀 **Watch Gemini work, live.** A local page (opened in Claude Desktop's browser panel) shows each step as it
+- **Watch Gemini work, live.** A local page (opened in Claude Desktop's browser panel) shows each step as it
   happens, how long it took, and short plain-language notes Gemini writes before acting.
-- ✅ **Nothing counts as done until Claude checks it.** Claude re-runs the key checks itself and sends the task back for
+- **Nothing counts as done until Claude checks it.** Claude re-runs the key checks itself and sends the task back for
   another round (up to 3) when something is off.
-- 🛡️ **Guardrails you can see.** Every file Gemini changed is listed (and flagged if it is outside the task), paths can
+- **Guardrails you can see.** Every file Gemini changed is listed (and flagged if it is outside the task), paths can
   be marked `do_not_touch`, the bridge's own files are fingerprinted before and after each run, and a task can run in
   its own **git worktree** so your working copy stays untouched until Claude merges it.
-- ⛽ **Quota-aware.** Before delegating, you see how much Gemini quota is left; the bridge warns when it is low and
+- **Quota-aware.** Before delegating, you see how much Gemini quota is left; the bridge warns when it is low and
   refuses at 0 %. Afterwards it reports the tokens the task used.
-- 💡 **Every task ends the same way:** a one-line **Usage** report (Claude's limits, Gemini's tokens and quota) and a
+- **Every task ends the same way:** a one-line **Usage** report (Claude's limits, Gemini's tokens and quota) and a
   lettered **Suggestions** block (A, B, C…) with ideas from both agents, so you can simply answer *"do B"*. Unanswered
   suggestions are kept in `SUGGESTIONS.md`.
-- 🔄 **Keeps itself up to date.** It checks once a day for a new release and Claude asks whether to apply it; the update
+- **Keeps itself up to date.** It checks once a day for a new release and Claude asks whether to apply it; the update
   (`update.cmd` / `update.sh`) checks for running tasks first and rolls back automatically if anything fails.
-- 💻 **Works where Claude works.** Claude Code (with a terminal) or plain Claude Desktop chat (`gemini_wait` waits inside
+- **Works where Claude works.** Claude Code (with a terminal) or plain Claude Desktop chat (`gemini_wait` waits inside
   the server). Its offline test suite (`npm test`, no account or quota needed) runs on Windows, macOS and Linux in
   GitHub Actions.
 
@@ -257,7 +257,7 @@ optional):
 
 The `claude` server accepts `CLAUDE_PATH` and `CLAUDE_MINUTES` (default `10`).
 
-> ⚠ With `AGY_SKIP_PERMISSIONS=1` Gemini runs commands (tests, builds) without asking and, on Windows, without a
+> **Warning:** with `AGY_SKIP_PERMISSIONS=1` Gemini runs commands (tests, builds) without asking and, on Windows, without a
 > sandbox. Keeping it inside its folder is then a rule in the prompt, not a hard limit. Use it only on a machine and with
 > data you are willing to expose to that, and review the logs.
 
