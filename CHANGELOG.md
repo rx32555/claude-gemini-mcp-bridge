@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The closing protocol in the `gemini` MCP server's startup `instructions` also asks Claude to write `board/reviews/T-NNNN.md` for every approved task, including tasks integrated from another project's session or finished by Claude instead of Gemini, so the board does not keep showing them as `to review` or `pending`.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

@@ -5532,6 +5532,7 @@ try {
     assert.match(instDefault, /1\.\s*Usage:/i);
     assert.match(instDefault, /2\.\s*Suggestions:/i);
     assert.match(instDefault, /SUGGESTIONS\.md/);
+    assert.match(instDefault, /board\/reviews\/T-NNNN\.md/, "closing protocol must ask for a review file on every approved task");
     assert.ok(instDefault.indexOf("1. Usage:") < instDefault.indexOf("2. Suggestions:"), "Usage must come before Suggestions");
     assert.doesNotMatch(instDefault, /setup\.mjs.*--update/i, "without update, instructions must not mention update");
 

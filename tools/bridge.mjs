@@ -91,6 +91,7 @@ const CLOSING_PROTOCOL_INSTRUCTIONS = [
   "Closing protocol — when you finish any task for the user, end your reply with, in this order and in the user's language:",
   '1. Usage: one line with Claude\'s usage (if your client provides a usage tool, read it and report 5 h & weekly limits with reset times, plus context if given; otherwise "not available in this client" — never invent numbers) and, if the task used Gemini (delegated or gemini_ask), Gemini\'s (task tokens across all rounds + remaining quota).',
   "2. Suggestions: a separate titled block at the very end, lettered A, B, C… (improvements, side fixes, untested items, decisions) combining yours and any Gemini ## Suggestions you judged worthwhile after reviewing (never copy unfiltered); if none, one line. On the next task's close, log any unanswered suggestions in the workspace's SUGGESTIONS.md as `- [ ] YYYY-MM-DD | T-NNNN | A: <text>`, and remove them when done or discarded.",
+  "Board: whenever a delegated task is approved — also when you integrate it from another project's session, or finish it yourself instead of Gemini (quota exhausted, project busy) — write board/reviews/T-NNNN.md with verdict: approved, saying who did it and in which commit; without it the board keeps showing the task as \"to review\" or \"pending\".",
 ].join("\n");
 
 function firstExisting(candidates, fallback) {
