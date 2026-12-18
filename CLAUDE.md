@@ -42,7 +42,7 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
    Use `node tools/board.mjs --prune-logs [--older-than <days>] [--yes]` to preview or delete old per-run JSON logs of closed tasks (keeps the newest log per task and all `.state.json`/`.live.txt` files).
    Use `isolation: worktree` when you edit the same project in parallel or for large/risky tasks.
 7. **Close the task (Usage + Suggestions)**: whenever you finish a task for the user (not only those that used Gemini),
-   end your reply with, in this order (also delivered automatically via the `gemini` MCP server's startup `instructions`;
+   end your reply with, in this order and in the user's language (also delivered automatically via the `gemini` MCP server's startup `instructions`;
    set `BRIDGE_CLOSING_PROTOCOL=0` to disable):
    - **Usage**: one line with Claude's usage (if your client provides a usage tool, read it and report 5 h & weekly limits
      with reset times, plus context if given; otherwise write `"not available in this client"` — never invent numbers) and,

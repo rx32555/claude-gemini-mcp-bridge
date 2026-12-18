@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-18
+
 ### Added
 - Built-in closing protocol in the `gemini` MCP server's startup `instructions` (enabled by default, disabled with `BRIDGE_CLOSING_PROTOCOL=0`, and combined with cached update notices when a newer release is available): instructs Claude to close every task with (1) a `Usage` line (Claude's usage via client tool when available or `"not available in this client"`, plus, when the task used Gemini, Gemini's tokens across rounds and remaining quota) and (2) a separate lettered `Suggestions` block merging its own ideas with vetted items from Gemini, carrying unanswered suggestions into `SUGGESTIONS.md` (`- [ ] YYYY-MM-DD | T-NNNN | A: <text>`).
 - Post-run Gemini quota check (`quota_after` in `T-NNNN.state.json`, reusing `AGY_QUOTA_CHECK` and the 20 s timeout, silently omitted on failure or when disabled) and cumulative per-round token tracking (`rounds_usage` across rounds 1, 2, 3…).
@@ -128,7 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helper scripts (`tools/wait.mjs`, `tools/watch.mjs`, `tools/board.mjs`, `tools/mcp-client.mjs`, `tools/selftest.mjs`), loop guard, integrity fingerprints, files-changed tracking, and sibling project support (`project:`, `config/projects.json`).
 - Unattended cross-platform setup wizard (`setup.mjs`, `setup.cmd`, `setup.sh`, `tools/install-windows.ps1`) installing missing dependencies with checksum verification, offering `git init`, and handling non-English Windows `choice /c YN` keys.
 
-[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/rx32555/claude-gemini-mcp-bridge/compare/v1.3.0...v1.4.0

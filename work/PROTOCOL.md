@@ -57,9 +57,9 @@ A task's status is derived from the files, not stored separately (`node tools/bo
 
 - **Executor (Gemini)**: include a `## Suggestions` section in every finished result (`board/results/T-NNNN.md`) listing
   improvements, side fixes noticed outside the task, or things left untested worth checking — list them only without
-  implementing them, or write `"None"`. (`board.mjs --check` warns if a `done` result omits `## Suggestions`.)
+  implementing them, or write `"None"`, in the language of the task. (`board.mjs --check` warns if a `done` result omits `## Suggestions`.)
 - **Planner / Reviewer (Claude)**: when finishing any task for the user (not only those that used Gemini), end your
-  reply with, in this order:
+  reply with, in this order and in the user's language:
   1. **Usage**: one line with Claude's usage (from the client's usage tool if available: 5 h & weekly limits with reset
      times, plus context if given; otherwise `"not available in this client"` — never invent numbers) and, if the task
      used Gemini (delegated or `gemini_ask`), Gemini's usage (tokens across all rounds and remaining quota from the bridge report).

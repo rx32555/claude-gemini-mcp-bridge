@@ -88,7 +88,7 @@ const BRIDGE_CLOSING_PROTOCOL = process.env.BRIDGE_CLOSING_PROTOCOL !== "0";
 const CLAUDE_MINUTES = Number(process.env.CLAUDE_MINUTES ?? 10);
 
 const CLOSING_PROTOCOL_INSTRUCTIONS = [
-  "Closing protocol — when you finish any task for the user, end your reply with, in this order:",
+  "Closing protocol — when you finish any task for the user, end your reply with, in this order and in the user's language:",
   '1. Usage: one line with Claude\'s usage (if your client provides a usage tool, read it and report 5 h & weekly limits with reset times, plus context if given; otherwise "not available in this client" — never invent numbers) and, if the task used Gemini (delegated or gemini_ask), Gemini\'s (task tokens across all rounds + remaining quota).',
   "2. Suggestions: a separate titled block at the very end, lettered A, B, C… (improvements, side fixes, untested items, decisions) combining yours and any Gemini ## Suggestions you judged worthwhile after reviewing (never copy unfiltered); if none, one line. On the next task's close, log any unanswered suggestions in the workspace's SUGGESTIONS.md as `- [ ] YYYY-MM-DD | T-NNNN | A: <text>`, and remove them when done or discarded.",
 ].join("\n");
@@ -716,8 +716,9 @@ const NARRATE_RULE =
   "progress notes in the final result.";
 
 const SUGGESTIONS_RULE =
-  'Include a "## Suggestions" section in your result (improvements, fixes noticed outside your task, or things left ' +
-  'untested worth checking — list them only, do not implement them; write "None" if there are none).';
+  'Include a "## Suggestions" section in your result, written in the language of the task (improvements, fixes noticed ' +
+  'outside your task, or things left untested worth checking — list them only, do not implement them; write "None", ' +
+  "in that language, if there are none).";
 
 function executorPrompt(task_id, note, proj, round = 1, environment = [], worktree = null) {
   if (proj?.name) return executorPromptProject(task_id, note, proj, round, environment, worktree);
