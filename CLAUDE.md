@@ -20,6 +20,10 @@ yourself. Bring the user only real decisions or `blocked` tasks you cannot unblo
      `gemini_delegate_task`'s reply in the app's browser panel so the user can follow Gemini in real time (if there is no
      browser panel in your client, give the URL to the user to open in their browser). `node tools/watch.mjs T-NNNN` in a
      terminal remains available as an alternative.
+   - **Also whenever you use `gemini_ask`** (user request, 2026-12-19): a one-off question does not appear in the live
+     view, which lists delegated tasks only. Still open the live view index (`http://127.0.0.1:<port>/`; the port is in a
+     recent `Live view:` line or belongs to the `node` process listening on 127.0.0.1) in the app's browser panel so the
+     user sees the bridge, and give the user the `log:` path from the reply (`board\logs\ask-gemini-….json`).
    - **Wait without polling**:
      - **With a terminal** (Claude Code or Claude Desktop's Code tab): run `node tools/wait.mjs T-NNNN` in the background;
        it returns when Gemini finishes, with the status, the round, the files changed and any warning.
